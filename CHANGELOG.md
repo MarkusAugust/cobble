@@ -45,6 +45,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Strings returned from `@RestController` and `@ResponseBody` handlers are no longer taken for
   template names.
 - A class implementing `java.util.function.Function` is no longer taken for a Pebble function.
+- Java names with combining marks, such as `café` written as `e` and an accent, keep the mark
+  instead of losing it.
+- Getters whose property starts with a capital outside A–Z, such as `getÆrlighet()`, give the
+  bean property `ærlighet`.
+- A Java file with lone `\r` line breaks no longer turns into one long line comment after its
+  first `//`.
+- Spring's `path` attribute, as in `@RequestMapping(path = {"/a", "/b"})`, counts as the mapping's
+  value.
+- Kotlin's `MutableList`, `MutableSet`, `MutableCollection`, `MutableIterable` and `Sequence` give
+  the element type in a `for` loop, like `List` does.
 - Java sources are read with a small tokenizer instead of regular expressions, so controllers,
   model attributes and bean properties are found in more code:
   - class annotations with array arguments, such as `@RequestMapping({"/a", "/b"})`, are kept,

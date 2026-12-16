@@ -11,7 +11,9 @@ export interface JavaToken {
   end: number
 }
 
-const IDENT = /[\p{L}_$][\p{L}\p{N}_$]*/uy
+// Java identifiers: letters, currency symbols and connecting punctuation, then also digits and
+// combining marks, as Character.isJavaIdentifierStart/Part allow.
+const IDENT = /[\p{L}\p{Nl}\p{Sc}\p{Pc}][\p{L}\p{Nl}\p{Sc}\p{Pc}\p{N}\p{M}]*/uy
 const NUMBER = /[0-9](?:[eEpP][+-]|[0-9a-zA-Z_]|\.[0-9])*/y
 const SPACE = /\s+/y
 const MULTI_PUNCT = ["...", "->", "::"]
@@ -32,8 +34,8 @@ export function tokenizeJava(text: string): JavaToken[] {
       continue
     }
     if (ch === "/" && text[i + 1] === "/") {
-      const nl = text.indexOf("\n", i)
-      i = nl === -1 ? n : nl
+      // A line comment ends at \n, \r\n or a lone \r.
+      while (i < n && text[i] !== "\n" && text[i] !== "\r") i++
       continue
     }
     if (ch === "/" && text[i + 1] === "*") {
@@ -51,7 +53,8 @@ export function tokenizeJava(text: string): JavaToken[] {
     }
     if (ch === '"' || ch === "'") {
       let j = i + 1
-      while (j < n && text[j] !== ch && text[j] !== "\n") j += text[j] === "\\" ? 2 : 1
+      while (j < n && text[j] !== ch && text[j] !== "\n" && text[j] !== "\r")
+        j += text[j] === "\\" ? 2 : 1
       const end = Math.min(n, text[j] === ch ? j + 1 : j)
       tokens.push({
         kind: ch === '"' ? "string" : "char",

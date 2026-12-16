@@ -410,3 +410,54 @@ describe("Spring model gaps found from the documentation", () => {
     expect(names(model.extensions)).not.toContain("slugifier")
   })
 })
+
+describe("Unicode names and line endings", () => {
+  test("a name with a combining mark keeps it", () => {
+    const text = "class Bruker {\n  String café;\n  int størrelse;\n  double \u{1D465};\n}"
+    expect(parseJava(text, "/B.java").classes[0].fields.map((f) => f.name)).toEqual([
+      "café",
+      "størrelse",
+      "\u{1D465}",
+    ])
+  })
+
+  test("a getter whose property starts with a non-ASCII capital is a property", () => {
+    const text =
+      "public class Bruker {\n  public boolean getÆrlighet() { return true; }\n  public int getÅr() { return 1; }\n}"
+    const model = new JavaModel([parseJava(text, "/B.java")])
+    expect(
+      model
+        .propertiesOf("Bruker")
+        .map((p) => p.name)
+        .sort(),
+    ).toEqual(["år", "ærlighet"])
+  })
+
+  test("a file with lone CR line breaks ends its line comments at them", () => {
+    const text = "package a;\r// a comment\rclass Cr {\r  // another\r  int x;\r}\r"
+    const cls = parseJava(text, "/Cr.java").classes[0]
+    expect(cls?.name).toBe("Cr")
+    expect(cls?.fields.map((f) => f.name)).toEqual(["x"])
+  })
+
+  test("Spring's path attribute counts as the mapping's value", () => {
+    const text =
+      '@Controller\n@RequestMapping(path = {"/a", "/b"})\nclass C {\n  @GetMapping(path = "/x") String x() { return "v"; }\n}'
+    const cls = parseJava(text, "/C.java").classes[0]
+    expect(cls.annotations[1].value).toBe("/a")
+    expect(cls.methods[0].annotations[0].value).toBe("/x")
+  })
+
+  test("Kotlin's mutable collections have element types", () => {
+    const model = new JavaModel([])
+    for (const name of ["MutableList", "MutableSet", "MutableCollection", "Sequence"]) {
+      expect(
+        model.elementType({
+          raw: `${name}<Order>`,
+          name,
+          args: [{ raw: "Order", name: "Order", args: [] }],
+        })?.name,
+      ).toBe("Order")
+    }
+  })
+})
