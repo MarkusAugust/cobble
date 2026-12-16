@@ -220,14 +220,17 @@ describe("parseJava on constructs found by an adversarial review", () => {
       private BiFunction<String,String,String> join = new BiFunction<String, String, String>() {
         public String apply(String a, String b) { return a + b; }
       };
-      private Map<String, Integer> empty = Collections.<String, Integer>emptyMap(), other = null;
+      private Map<String, Integer> empty = Collections.<String, Object[]>emptyMap(), other = null;
+      private Tuple t = Tuple.<A, B, C>of(), o = null;
       private boolean small = a < b, big = c > d;
     }`)
     expect(cls.fields.map((f) => [f.name, f.initializer?.split("\n")[0]])).toEqual([
       ["extra", "new LinkedHashMap<String, Object[]>()"],
       ["join", "new BiFunction<String, String, String>() {"],
-      ["empty", "Collections.<String, Integer>emptyMap()"],
+      ["empty", "Collections.<String, Object[]>emptyMap()"],
       ["other", "null"],
+      ["t", "Tuple.<A, B, C>of()"],
+      ["o", "null"],
       ["small", "a < b"],
       ["big", "c > d"],
     ])

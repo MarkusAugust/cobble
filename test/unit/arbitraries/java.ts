@@ -194,6 +194,8 @@ const expression = fc.oneof(
     "new LinkedHashMap<String, Object[]>()",
     "new BiFunction<String, String, String>() {\n    public String apply(String a, String b) { return a + b; }\n}",
     "Collections.<String, Integer>emptyMap()",
+    "Collections.<String, Object[]>emptyMap()",
+    "Tuple.<A, B, C>of()",
     "a < b",
     "c > d",
     "(Map<String, Integer>) x",
