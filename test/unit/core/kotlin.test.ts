@@ -388,6 +388,10 @@ describe("kotlin names, half-typed types and annotation paths", () => {
     ).classes[0]
     expect(cls.fields.map((f) => `${f.name}:${f.type.raw}`)).toEqual(["name:Object", "age:Int"])
     expect(cls.methods.map((m) => m.name)).toEqual(["real"])
+    // A function named after a modifier word on the same line is a function.
+    const named = parse("class N {\n  fun value() = 1\n  fun data(): Int = 2\n  fun open() {}\n}")
+      .classes[0]
+    expect(named.methods.map((m) => m.name)).toEqual(["value", "data", "open"])
   })
 
   test("Spring's path attribute counts as the mapping's value", () => {
