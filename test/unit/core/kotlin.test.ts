@@ -199,6 +199,31 @@ describe("kotlin parser regressions", () => {
     expect(fieldsOf(text)).toEqual(["r:String", "b:Int"])
   })
 
+  test("a template left open while typing hides nothing after its line", () => {
+    const text = 'class A {\n  val s = "${f(\n  val b = 1\n  val c = 2\n  fun g() {}\n}'
+    const cls = parse(text).classes[0]
+    expect(cls.fields.map((f) => f.name)).toEqual(["s", "b", "c"])
+    expect(cls.methods.map((m) => m.name)).toEqual(["g"])
+  })
+
+  test("a declaration word or @ in the middle of a line doesn't end the expression", () => {
+    const text = [
+      "class A {",
+      "    fun f(c: Boolean, value: Int) = if (c) value else 0",
+      "    val x = this@A.toString()",
+      "    fun h() = x++",
+      "    fun g() = 1",
+      "}",
+    ].join("\n")
+    const cls = parse(text).classes[0]
+    expect(cls.methods.map((m) => `${m.name}:${m.body}`)).toEqual([
+      "f:return if (c) value else 0",
+      "h:return x++",
+      "g:return 1",
+    ])
+    expect(cls.fields[0].initializer).toBe("this@A.toString()")
+  })
+
   test("context receivers and lines that go on after an operator", () => {
     const text = [
       "class A {",
