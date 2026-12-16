@@ -547,13 +547,48 @@ class DeclarationParser {
 
   /** A type such as `final @Nonnull Map<String, List<? extends Item>>[]`, or null. */
   private readType(): JavaType | null {
-    if (this.typeDepth >= MAX_TYPE_DEPTH) return null
+    if (this.typeDepth >= MAX_TYPE_DEPTH) return this.skipDeepType()
     this.typeDepth++
     try {
       return this.readTypeInner()
     } finally {
       this.typeDepth--
     }
+  }
+
+  /**
+   * A type past the nesting limit: its name, with its own type arguments skipped flat instead
+   * of read one level each, so the declaration around it still parses.
+   */
+  private skipDeepType(): JavaType | null {
+    this.skipAnnotations()
+    if (this.isPunct("?")) {
+      this.i++
+      if (this.isIdent("extends") || this.isIdent("super")) this.i++
+    }
+    const qualified = this.qualifiedName()
+    if (!qualified) return null
+    if (this.isPunct("<")) {
+      let depth = 0
+      while (this.i < this.limit) {
+        const t = this.tokens[this.i]
+        if (t.kind === "punct") {
+          if (t.value === "<") depth++
+          else if (t.value === ">") {
+            this.i++
+            if (--depth === 0) break
+            continue
+          } else if (";{}()=".includes(t.value)) break
+        }
+        this.i++
+      }
+    }
+    let type: JavaType = { raw: qualified, name: qualified.split(".").pop() ?? qualified, args: [] }
+    while (this.isPunct("[") && this.isPunct("]", 1)) {
+      this.i += 2
+      type = arrayOf(type)
+    }
+    return type
   }
 
   private readTypeInner(): JavaType | null {

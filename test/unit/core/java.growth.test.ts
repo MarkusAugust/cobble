@@ -47,4 +47,13 @@ describe("Java parse time growth", () => {
     const file = parseJava(`${"class A { ".repeat(depth)}${"} ".repeat(depth)}`, "/X.java")
     expect(file.classes.length).toBeGreaterThan(0)
   })
+
+  test("type arguments nested past the depth limit don't break the declaration", () => {
+    for (const depth of [500, 20_000]) {
+      const type = `${"List<".repeat(depth)}String${">".repeat(depth)}`
+      const file = parseJava(`class Deep {\n  private ${type} nested;\n  int after;\n}`, "/D.java")
+      expect(file.classes[0].fields.map((f) => f.name)).toEqual(["nested", "after"])
+      expect(file.classes[0].fields[0].type.name).toBe("List")
+    }
+  })
 })
