@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { parseJava } from "../../../src/core"
+import { maskJava, parseJava } from "../../../src/core"
 
 /** As in parser.growth.test.ts: 10 times the input may take at most 30 times as long. */
 const MAX_RATIO = 30
@@ -41,6 +41,29 @@ describe("Java parse time growth", () => {
       expect(fastest(build(n * 10)) / fastest(build(n))).toBeLessThan(MAX_RATIO)
     })
   }
+
+  test("masking strings stays linear on templates that never close", () => {
+    const shapes = [
+      (n: number) => 'val a = "${f(\n'.repeat(n),
+      (n: number) => `${'val a = "${f(\n'.repeat(n)}}`,
+      (n: number) => 'val a = """${x {\n'.repeat(n),
+      (n: number) => `val a = ${'"${'.repeat(n)}`,
+    ]
+    for (const build of shapes) {
+      const time = (n: number) => {
+        let best = Number.POSITIVE_INFINITY
+        for (let i = 0; i < 3; i++) {
+          const started = performance.now()
+          maskJava(build(n))
+          best = Math.min(best, performance.now() - started)
+        }
+        return best
+      }
+      let n = 1000
+      while (n < 200_000 && time(n) < 2) n *= 2
+      expect(time(n * 10) / time(n)).toBeLessThan(MAX_RATIO)
+    }
+  })
 
   test("deeply nested classes don't overflow the stack", () => {
     const depth = 20_000

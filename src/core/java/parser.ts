@@ -82,65 +82,143 @@ export interface JavaFile {
   topLevelFunctions?: JavaMethod[]
 }
 
-/** Replaces comments with spaces and string/char literal contents with underscores, keeping offsets. */
+/**
+ * Replaces comments with spaces and string/char literal contents with underscores, keeping
+ * offsets and line breaks. It serves Java and Kotlin, so a `"` string may hold Kotlin `${…}`
+ * templates, which are read to their `}` like code, nested strings and lines included. A string
+ * ends at its line when it isn't closed, and so does one whose template never closes properly.
+ */
 export function maskJava(text: string): string {
-  const out = text.split("")
-  let i = 0
-  const n = text.length
-  while (i < n) {
-    const ch = text[i]
-    const next = text[i + 1]
-    if (ch === "/" && next === "/") {
-      while (i < n && text[i] !== "\n" && text[i] !== "\r") out[i++] = " "
-      continue
+  return new Masker(text).mask()
+}
+
+const MAX_MASK_TEMPLATE_DEPTH = 100
+const isLineBreak = (ch: string | undefined) => ch === "\n" || ch === "\r"
+
+class Masker {
+  private readonly out: string[]
+  /** Set once a template ran to the end of the text; later ones then end at their line. */
+  private strictLines = false
+
+  constructor(private readonly text: string) {
+    this.out = text.split("")
+  }
+
+  mask(): string {
+    const text = this.text
+    const n = text.length
+    let i = 0
+    while (i < n) {
+      const ch = text[i]
+      if (ch === "/" && text[i + 1] === "/") {
+        while (i < n && !isLineBreak(text[i])) this.out[i++] = " "
+      } else if (ch === "/" && text[i + 1] === "*") {
+        const close = text.indexOf("*/", i + 2)
+        const end = close === -1 ? n : close + 2
+        this.blank(i, end, " ")
+        i = end
+      } else if (ch === '"') {
+        i = this.string(i, 0)
+      } else if (ch === "'") {
+        i = this.char(i)
+      } else i++
     }
-    if (ch === "/" && next === "*") {
-      out[i++] = " "
-      out[i++] = " "
-      while (i < n && !(text[i] === "*" && text[i + 1] === "/"))
-        out[i++] = text[i] === "\n" ? "\n" : " "
-      if (i < n) {
-        out[i++] = " "
-        out[i++] = " "
+    return this.out.join("")
+  }
+
+  /** Masks [from, to) with `fill`, keeping line breaks. */
+  private blank(from: number, to: number, fill: string) {
+    for (let k = from; k < to; k++) if (!isLineBreak(this.text[k])) this.out[k] = fill
+  }
+
+  /** Masks the string starting at `i` and returns the index after it. */
+  private string(i: number, depth: number): number {
+    const text = this.text
+    const n = text.length
+    if (text.startsWith('"""', i)) {
+      let j = i + 3
+      while (j < n && !text.startsWith('"""', j)) {
+        if (text[j] === "$" && text[j + 1] === "{" && depth < MAX_MASK_TEMPLATE_DEPTH) {
+          j = this.template(j + 2, depth + 1, false).end
+        } else j++
       }
-      continue
+      const end = Math.min(n, j + 3)
+      this.blank(i + 3, Math.min(n, j), "_")
+      return end
     }
-    if (ch === '"' || ch === "'") {
-      const quote = ch
-      // text blocks """ … """
-      if (quote === '"' && text.startsWith('"""', i)) {
-        i += 3
-        while (i < n && !text.startsWith('"""', i)) out[i++] = text[i] === "\n" ? "\n" : "_"
-        i += 3
-        continue
-      }
-      i++
-      // A string or char ends at its line when it isn't closed: Java has none over several
-      // lines. A Kotlin `${…}` template may span lines, so the string goes on while one is open.
-      let template = 0
-      while (i < n && text[i] !== quote) {
-        if ((text[i] === "\n" || text[i] === "\r") && template === 0) break
-        if (quote === '"' && text[i] === "$" && text[i + 1] === "{") {
-          template++
-          out[i++] = "_"
-          out[i++] = "_"
-          continue
+    let j = i + 1
+    for (;;) {
+      if (j >= n || isLineBreak(text[j])) break
+      if (text[j] === "\\") j += 2
+      else if (text[j] === '"') {
+        this.blank(i + 1, j, "_")
+        return j + 1
+      } else if (text[j] === "$" && text[j + 1] === "{" && depth < MAX_MASK_TEMPLATE_DEPTH) {
+        const t = this.template(j + 2, depth + 1, true)
+        if (!t.closed) {
+          j = t.end
+          break
         }
-        if (text[i] === "}" && template > 0) template--
-        if (text[i] === "\\") {
-          out[i++] = "_"
-          if (i < n) out[i++] = "_"
-          continue
+        j = t.end
+      } else j++
+    }
+    // Not closed: the string ends at its line.
+    const end = Math.min(j, n)
+    this.blank(i + 1, end, "_")
+    return end
+  }
+
+  private char(i: number): number {
+    const text = this.text
+    let j = i + 1
+    while (j < text.length && text[j] !== "'" && !isLineBreak(text[j]))
+      j += text[j] === "\\" ? 2 : 1
+    const end = Math.min(text.length, text[j] === "'" ? j + 1 : j)
+    this.blank(i + 1, text[j] === "'" ? j : end, "_")
+    return end
+  }
+
+  /**
+   * The code of a `${…}` starting at `i`, up to just past its `}`. In a line string, one that
+   * never closes, or whose `}` comes while a `(` or `[` is open, is half written: it ends,
+   * unclosed, at its first line break.
+   */
+  private template(i: number, depth: number, inLine: boolean): { end: number; closed: boolean } {
+    const text = this.text
+    const n = text.length
+    let braces = 0
+    let brackets = 0
+    let firstBreak = -1
+    while (i < n) {
+      const ch = text[i]
+      if (isLineBreak(ch)) {
+        if (inLine && firstBreak === -1) firstBreak = i
+        if (inLine && this.strictLines) return { end: i, closed: false }
+        i++
+      } else if (ch === '"') i = this.string(i, depth)
+      else if (ch === "'") i = this.char(i)
+      else if (ch === "{") {
+        braces++
+        i++
+      } else if (ch === "}") {
+        if (inLine && braces === 0 && brackets > 0 && firstBreak !== -1) {
+          this.strictLines = true
+          return { end: firstBreak, closed: false }
         }
-        out[i] = text[i] === "\n" ? "\n" : "_"
+        i++
+        if (braces-- === 0) return { end: i, closed: true }
+      } else {
+        if (ch === "(" || ch === "[") brackets++
+        else if ((ch === ")" || ch === "]") && brackets > 0) brackets--
         i++
       }
-      i++
-      continue
     }
-    i++
+    if (inLine && firstBreak !== -1) {
+      this.strictLines = true
+      return { end: firstBreak, closed: false }
+    }
+    return { end: n, closed: false }
   }
-  return out.join("")
 }
 
 /** Index of the brace matching the `{` at `open`, or -1. Works on masked text. */
