@@ -343,6 +343,16 @@ describe("Spring model gaps found from the documentation", () => {
     expect(found).toMatchObject({ global: true, type: { name: "String" } })
   })
 
+  test("a void @ModelAttribute method in a @Controller adds to that controller's views", () => {
+    const model = modelOf(
+      'package a;\n@Controller\npublic class Shop {\n  @ModelAttribute\n  public void common(Model model) {\n    model.addAttribute("currency", "NOK");\n  }\n  @GetMapping("/s")\n  public String shop() { return "shop/index"; }\n}',
+    )
+    expect(model.attributesForView("shop/index").map((a) => `${a.name}:${a.global}`)).toEqual([
+      "currency:false",
+    ])
+    expect(model.allGlobalAttributes()).toEqual([])
+  })
+
   test("@RestController and @ResponseBody handlers render no template", () => {
     const model = modelOf(
       'package a;\n@RestController\npublic class Api {\n  @GetMapping("/h")\n  public String hello(Model model) {\n    model.addAttribute("ignored", "x");\n    return "hello";\n  }\n}',
