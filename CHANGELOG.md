@@ -35,6 +35,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `default` methods, `@interface` types, type annotations such as `String @NonNull []`,
     comments inside declarations, enum constants with bodies, anonymous classes, lambdas and
     initializers such as `new HashMap<String, List<String>>()` are read correctly.
+- Kotlin sources are read the same way, with a tokenizer that knows Kotlin's strings and
+  comments:
+  - a string template with quotes or braces, such as `"${user["name"]}"`, a raw string with
+    `{` or `"` in it, or a nested `/* /* */ */` comment no longer hides or invents properties
+    and functions after it;
+  - go to definition on a template attribute from an expression function, such as
+    `fun item() = ModelAndView("shop/item", mapOf("product" to p))`, lands on the code instead
+    of 7 characters past it;
+  - a class delegating to an object (`: Filter by delegate`) keeps its body, and properties with
+    `by lazy`, accessors on their own line or initializers over several lines are read;
+  - companion objects, enum entries with bodies, backtick names, generic extension receivers,
+    `vararg`, nullable and function types, projections, `@field:` and `@[…]` annotations, and
+    `value = [...]` arguments are read correctly.
 
 ## [1.0.3] - 2026-10-05
 
