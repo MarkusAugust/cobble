@@ -61,6 +61,21 @@ describe("Java and Kotlin index", () => {
     expect(await classNames(jvm)).toEqual(["A"])
   })
 
+  test("a deleted source leaves the listing and the model", async () => {
+    const fs = new NodeTemplateFileSystem()
+    fs.setWorkspaceFolders([folderUri(root)])
+    const kept = join(root, "A.java")
+    const gone = join(root, "B.kt")
+    writeFileSync(kept, "class A {}")
+    writeFileSync(gone, "class B")
+    const jvm = new JvmIndex(fs)
+    expect((await jvm.getModel(["."])).classNamed("B")?.name).toBe("B")
+    rmSync(gone)
+    jvm.invalidate([gone])
+    expect(await jvm.sourceFiles(["."])).toEqual([kept])
+    expect((await jvm.getModel(["."])).classNamed("B")).toBeUndefined()
+  })
+
   test("a batch with an edited and a new source finds the new one", async () => {
     const fs = new NodeTemplateFileSystem()
     fs.setWorkspaceFolders([folderUri(root)])

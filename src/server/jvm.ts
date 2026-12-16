@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs"
 import * as path from "node:path"
 import {
   type CustomEntry,
@@ -51,9 +52,9 @@ export class JvmIndex {
       this.parsed.clear()
       this.listings.clear()
     } else {
-      // A path that was never parsed is a new file, so the folders have to be listed again.
-      // Edited and deleted files are known; a deleted one just fails to read next time.
-      if (changedPaths.some((p) => !this.parsed.has(p))) this.listings.clear()
+      // A new file (never parsed) or a deleted one changes what the folders hold, so they are
+      // listed again; an edit to a known file doesn't need that.
+      if (changedPaths.some((p) => !this.parsed.has(p) || !existsSync(p))) this.listings.clear()
       for (const p of changedPaths) this.parsed.delete(p)
     }
     this.models.clear()
