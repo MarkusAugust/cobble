@@ -14,6 +14,8 @@ const SHAPES: Record<string, (n: number) => string> = {
   "unclosed braces": (n) => `class X { void f() ${"{ if (a) ".repeat(n)}`,
   "nested classes": (n) => `${"class A { ".repeat(n)}${"} ".repeat(n)}`,
   "unclosed type parameters": (n) => `class X { ${"public <T extends List<".repeat(n)} }`,
+  "lone unclosed angles after declarations": (n) => `class A { ${"a b<".repeat(n)} }`,
+  "unclosed angles in an enum": (n) => `enum E { ${"A<".repeat(n)} }`,
 }
 
 function fastest(text: string): number {

@@ -316,16 +316,24 @@ class DeclarationParser {
     return open + 1
   }
 
-  /** A dotted name like `java.util.List`; empty when there is no name here. */
+  /**
+   * A dotted name like `java.util.List`; empty when there is no name here. Type annotations
+   * between the parts, as in `java.util.@Nullable List`, are skipped.
+   */
   private qualifiedName(): string {
     const parts: string[] = []
     while (this.isIdent()) {
       parts.push((this.peek() as JavaToken).value)
       this.i++
-      if (this.isPunct(".") && this.isIdent(undefined, 1)) this.i++
-      else break
+      if (!this.isPunct(".") || !(this.isIdent(undefined, 1) || this.isPunct("@", 1))) break
+      this.i++
+      this.skipAnnotations()
     }
     return parts.join(".")
+  }
+
+  private skipAnnotations() {
+    while (this.isPunct("@") && !this.isIdent("interface", 1)) this.readAnnotation()
   }
 
   /** Skips to the end of the current member: past the next `;`, or past a block. */
@@ -583,11 +591,18 @@ class DeclarationParser {
       name: qualified.split(".").pop() ?? qualified,
       args,
     }
-    while (this.isPunct("[") && this.isPunct("]", 1)) {
-      this.i += 2
-      type = arrayOf(type)
+    // Array dimensions, each possibly with a type annotation: `String @NonNull []`.
+    for (;;) {
+      const before = this.i
+      this.skipAnnotations()
+      if (this.isPunct("[") && this.isPunct("]", 1)) {
+        this.i += 2
+        type = arrayOf(type)
+      } else {
+        this.i = before
+        return type
+      }
     }
-    return type
   }
 
   /** Parameters between the tokens `from` and `to`, split at top-level commas. */
@@ -758,10 +773,19 @@ class DeclarationParser {
           !this.startsDeclarator()
         ) {
           const t = this.tokens[this.i]
-          this.i =
-            t.kind === "punct" && (t.value === "(" || t.value === "[" || t.value === "{")
-              ? this.after(this.i)
-              : this.i + 1
+          if (t.kind === "ident" && t.value === "new") {
+            // The created type may hold commas: `new HashMap<String, List<String>>()`.
+            this.i++
+            this.readType()
+          } else if (t.kind === "punct" && t.value === "." && this.isPunct("<", 1)) {
+            // Explicit type arguments of a call: `Collections.<String, Integer>emptyMap()`.
+            this.i = this.afterAngle(this.i + 1)
+          } else {
+            this.i =
+              t.kind === "punct" && (t.value === "(" || t.value === "[" || t.value === "{")
+                ? this.after(this.i)
+                : this.i + 1
+          }
         }
         const last = Math.min(this.i, this.tokens.length) - 1
         if (last >= from)
