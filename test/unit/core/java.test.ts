@@ -361,6 +361,36 @@ describe("Spring model gaps found from the documentation", () => {
     expect(model.viewNames().sort()).toEqual(["real/view"])
   })
 
+  test("a ModelAndView from a @RestController or @ResponseBody handler still renders its view", () => {
+    const model = modelOf(
+      'package a;\n@RestController\npublic class Api {\n  @GetMapping("/page")\n  public ModelAndView page() {\n    return new ModelAndView("api/page", "x", 1);\n  }\n  @GetMapping("/json")\n  @ResponseBody\n  public String json() { return "not-a-view"; }\n}',
+    )
+    expect(model.viewNames()).toEqual(["api/page"])
+    expect(model.attributesForView("api/page").map((a) => `${a.name}:${a.type.raw}`)).toEqual([
+      "x:Integer",
+    ])
+  })
+
+  test("which Function a class implements follows Java's import rules", () => {
+    const kinds = (source: string) => modelOf(source).extensions.map((e) => e.name)
+    // A single-type import wins over a wildcard one, for the old Pebble package too.
+    expect(
+      kinds(
+        "package a;\nimport java.util.function.*;\nimport com.mitchellbosecke.pebble.extension.Function;\npublic class ShoutFunction implements Function {}",
+      ),
+    ).toEqual(["shout"])
+    // Pebble's Function takes no type arguments, so one with them is the JDK's.
+    expect(
+      kinds(
+        "package a;\nimport java.util.function.Function;\npublic class Upper implements Function<java.lang.String, String> {}",
+      ),
+    ).toEqual([])
+    // Without any import, Function is Pebble's, as before.
+    expect(kinds("package a;\npublic class LowerFunction implements Function {}")).toEqual([
+      "lower",
+    ])
+  })
+
   test("a class implementing java.util.function.Function is not a Pebble function", () => {
     const model = modelOf(
       "package a;\nimport java.util.function.Function;\npublic class Slugifier implements Function<String, String> {\n  public String apply(String s) { return s; }\n}",
