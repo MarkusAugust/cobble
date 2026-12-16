@@ -631,6 +631,8 @@ class KotlinParser {
 
   private parseFunction(head: Head): JavaMethod | null {
     this.i++
+    // A bare `fun` still being typed: the declaration on the next line is not its name.
+    if (this.peek()?.nl && this.startsDeclaration(this.i)) return null
     if (this.isPunct("<")) this.i = this.afterAngle(this.i)
     // The name, possibly after a receiver: `Application.configure`, `List<T>.second`.
     const start = this.i
