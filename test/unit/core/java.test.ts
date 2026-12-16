@@ -320,3 +320,44 @@ describe("tokenizeJava", () => {
     expect(match[3]).toBe(tokens.length)
   })
 })
+
+describe("Spring model gaps found from the documentation", () => {
+  const modelOf = (...sources: string[]) =>
+    new JavaModel(sources.map((s, i) => parseJava(s, `/F${i}.java`)))
+  const names = (list: { name: string }[]) => list.map((a) => a.name)
+
+  test("new ModelAndView(view, name, object) gives the view that attribute", () => {
+    const model = modelOf(
+      'package a;\n@Controller\npublic class C {\n  @GetMapping("/o")\n  public ModelAndView list() {\n    List<Order> all = orders.findAll();\n    return new ModelAndView("orders/list", "orders", all);\n  }\n}',
+    )
+    const [orders] = model.attributesForView("orders/list")
+    expect(orders?.name).toBe("orders")
+    expect(orders?.type.raw).toBe("List<Order>")
+  })
+
+  test("a void @ModelAttribute method in a @ControllerAdvice adds global attributes", () => {
+    const model = modelOf(
+      'package a;\n@ControllerAdvice\npublic class Common {\n  @ModelAttribute\n  public void addCommon(Model model) {\n    model.addAttribute("buildVersion", "1.4.2");\n  }\n}',
+    )
+    const found = model.allGlobalAttributes().find((a) => a.name === "buildVersion")
+    expect(found).toMatchObject({ global: true, type: { name: "String" } })
+  })
+
+  test("@RestController and @ResponseBody handlers render no template", () => {
+    const model = modelOf(
+      'package a;\n@RestController\npublic class Api {\n  @GetMapping("/h")\n  public String hello(Model model) {\n    model.addAttribute("ignored", "x");\n    return "hello";\n  }\n}',
+      'package a;\n@Controller\npublic class Mixed {\n  @GetMapping("/p")\n  @ResponseBody\n  public String ping() { return "pong"; }\n  @GetMapping("/v")\n  public String view() { return "real/view"; }\n}',
+    )
+    expect(model.viewNames().sort()).toEqual(["real/view"])
+  })
+
+  test("a class implementing java.util.function.Function is not a Pebble function", () => {
+    const model = modelOf(
+      "package a;\nimport java.util.function.Function;\npublic class Slugifier implements Function<String, String> {\n  public String apply(String s) { return s; }\n}",
+      "package a;\npublic class Upper implements java.util.function.Function<String, String> {\n  public String apply(String s) { return s; }\n}",
+      'package a;\nimport io.pebbletemplates.pebble.extension.Function;\npublic class ShoutFunction implements Function {\n  public List<String> getArgumentNames() { return List.of("text"); }\n}',
+    )
+    expect(model.extensions.map((e) => `${e.kind}:${e.name}`)).toEqual(["function:shout"])
+    expect(names(model.extensions)).not.toContain("slugifier")
+  })
+})

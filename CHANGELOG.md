@@ -39,6 +39,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `elseif`, as the feature list promises.
 - Typing `{% verbatim %}` inserts `{% endverbatim %}`, like the other block tags. It was left
   out before.
+- `new ModelAndView("view", "name", value)` gives the template that attribute.
+- A `void` `@ModelAttribute` method that adds to the `Model`, as in a `@ControllerAdvice`, adds
+  those attributes, to every template when it is in a `@ControllerAdvice`.
+- Strings returned from `@RestController` and `@ResponseBody` handlers are no longer taken for
+  template names.
+- A class implementing `java.util.function.Function` is no longer taken for a Pebble function.
 - Java sources are read with a small tokenizer instead of regular expressions, so controllers,
   model attributes and bean properties are found in more code:
   - class annotations with array arguments, such as `@RequestMapping({"/a", "/b"})`, are kept,

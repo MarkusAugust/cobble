@@ -131,7 +131,7 @@ export class JavaModel {
     // Registrations first, so an implementation parsed before its extension is not also
     // listed under a name derived from its class name.
     for (const f of files) for (const c of f.classes) this.collectRegistrations(c)
-    for (const f of files) for (const c of f.classes) this.collectImplementation(c)
+    for (const f of files) for (const c of f.classes) this.collectImplementation(c, f)
   }
 
   classNamed(name: string): JavaClass | undefined {
@@ -266,6 +266,10 @@ export class JavaModel {
     const isController =
       cls.annotations.some((a) => a.name === "Controller" || a.name === "RestController") ||
       isAdvice
+    // A @RestController's or @ResponseBody handler's return value is the response, not a view.
+    const bodyOnly = cls.annotations.some(
+      (a) => a.name === "RestController" || a.name === "ResponseBody",
+    )
     const classLevelModel: TemplateAttribute[] = []
     for (const m of cls.methods) {
       const modelAttr = m.annotations.find((a) => a.name === "ModelAttribute")
@@ -273,7 +277,15 @@ export class JavaModel {
         modelAttr &&
         m.params.every((p) => !p.annotations.some((a) => a.name === "ModelAttribute"))
       ) {
-        if (m.returnType.name === "void") continue
+        if (m.returnType.name === "void") {
+          // A void @ModelAttribute method adds to the Model it is given.
+          for (const a of this.attributesOf(cls, m)) {
+            const attr = { ...a, global: isAdvice }
+            if (isAdvice) this.globalAttributes.push(attr)
+            else classLevelModel.push(attr)
+          }
+          continue
+        }
         const name = modelAttr.value ?? lowerFirst(m.returnType.name)
         const attr: TemplateAttribute = {
           name,
@@ -312,9 +324,12 @@ export class JavaModel {
         )
         perView.set(call.view, list)
       }
+      const rendersBody = bodyOnly || m.annotations.some((a) => a.name === "ResponseBody")
       if (
-        isHandler ||
-        (isController && (m.returnType.name === "String" || m.returnType.name === "ModelAndView"))
+        !rendersBody &&
+        (isHandler ||
+          (isController &&
+            (m.returnType.name === "String" || m.returnType.name === "ModelAndView")))
       ) {
         const springAttributes = [...classLevelModel, ...this.attributesOf(cls, m)]
         for (const v of this.springViewNamesOf(m))
@@ -528,6 +543,20 @@ export class JavaModel {
       const argsEnd = closingParen(masked, m.index + m[0].length - 1)
       if (argsEnd === -1) continue
       const args = splitTopLevel(body.slice(m.index + m[0].length, argsEnd))
+      // ModelAndView(view, "name", object): one attribute.
+      const single = args.length === 3 ? /^"([^"]*)"$/.exec(args[1].trim()) : null
+      if (single) {
+        out.push({
+          name: single[1],
+          type: this.inferType(args[2], cls, method) ?? parseType("Object"),
+          className: cls.name,
+          methodName: method.name,
+          filePath: cls.filePath,
+          offset: method.bodyOffset + m.index,
+          global: false,
+        })
+        continue
+      }
       if (!args[1]) continue
       for (const entry of this.mapEntries(args[1], method)) {
         out.push({
@@ -745,10 +774,19 @@ export class JavaModel {
     }
   }
 
-  private collectImplementation(cls: JavaClass) {
+  private collectImplementation(cls: JavaClass, file: JavaFile) {
+    // `Function` may be java.util.function.Function, which is no Pebble extension.
+    const jdkFunction = (t: JavaType) =>
+      t.raw.startsWith("java.util.function.") ||
+      (!t.raw.includes(".") &&
+        file.imports.some(
+          (i) => i === "java.util.function.Function" || i === "java.util.function.*",
+        ) &&
+        !file.imports.includes("io.pebbletemplates.pebble.extension.Function"))
+    const pebbleType = (t: JavaType) => !(t.name === "Function" && jdkFunction(t))
     const implementsAny = (names: string[]) =>
-      cls.interfaces.some((i) => names.includes(i.name)) ||
-      (cls.superclass && names.includes(cls.superclass.name))
+      cls.interfaces.some((i) => names.includes(i.name) && pebbleType(i)) ||
+      (cls.superclass && names.includes(cls.superclass.name) && pebbleType(cls.superclass))
     const kind: JavaExtensionEntry["kind"] | undefined = implementsAny(["Filter"])
       ? "filter"
       : implementsAny(["Function"])
