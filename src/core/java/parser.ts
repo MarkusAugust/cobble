@@ -572,6 +572,11 @@ class DeclarationParser {
       let depth = 0
       while (this.i < this.limit) {
         const t = this.tokens[this.i]
+        if (t.kind === "punct" && t.value === "@") {
+          // A type annotation, possibly with arguments: `@Size(max = 2) String`.
+          this.readAnnotation()
+          continue
+        }
         if (t.kind === "punct") {
           if (t.value === "<") depth++
           else if (t.value === ">") {
@@ -584,11 +589,18 @@ class DeclarationParser {
       }
     }
     let type: JavaType = { raw: qualified, name: qualified.split(".").pop() ?? qualified, args: [] }
-    while (this.isPunct("[") && this.isPunct("]", 1)) {
-      this.i += 2
-      type = arrayOf(type)
+    // Array dimensions, each possibly with a type annotation: `String @NonNull []`.
+    for (;;) {
+      const before = this.i
+      this.skipAnnotations()
+      if (this.isPunct("[") && this.isPunct("]", 1)) {
+        this.i += 2
+        type = arrayOf(type)
+      } else {
+        this.i = before
+        return type
+      }
     }
-    return type
   }
 
   private readTypeInner(): JavaType | null {
