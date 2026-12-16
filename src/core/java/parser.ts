@@ -115,7 +115,8 @@ export function maskJava(text: string): string {
         continue
       }
       i++
-      while (i < n && text[i] !== quote) {
+      // A string or char ends at its line when it isn't closed: Java has no multi-line ones.
+      while (i < n && text[i] !== quote && text[i] !== "\n" && text[i] !== "\r") {
         if (text[i] === "\\") {
           out[i++] = "_"
           if (i < n) out[i++] = "_"
