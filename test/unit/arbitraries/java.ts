@@ -99,6 +99,8 @@ const { refType, type } = fc.letrec<{ refType: Gen<TypeShape>; type: Gen<TypeSha
     fc
       .constantFrom("java.util.Date", "java.time.LocalDate", "com.example.User")
       .map((n) => ({ src: n, model: shape(n.split(".").pop() as string, [], n) })),
+    // A type annotation inside a qualified name is not part of the type.
+    fc.constant({ src: "java.util.@Nullable Date", model: shape("Date", [], "java.util.Date") }),
   )
   const generic = fc
     .tuple(
@@ -125,7 +127,9 @@ const { refType, type } = fc.letrec<{ refType: Gen<TypeShape>; type: Gen<TypeSha
         model: { ...t.model, raw: `? ${k} ${t.model.raw}` },
       })),
   )
-  const array = tie("type").map((t) => ({ src: `${t.src}[]`, model: arrayOf(t.model) }))
+  const array = fc
+    .tuple(tie("type"), fc.constantFrom("", " @NonNull ", " @Size(max = 2) "))
+    .map(([t, a]) => ({ src: `${t.src}${a}[]`, model: arrayOf(t.model) }))
   return {
     refType: fc.oneof({ maxDepth: 2, depthIdentifier: "type" }, simple, generic, array, wildcard),
     type: fc.oneof(
@@ -162,6 +166,8 @@ const annotationArgs: fc.Arbitrary<{ src: string; value?: string }> = fc.oneof(
   stringContent.map((s) => ({ src: `(value = "${s}", method = RequestMethod.GET)`, value: s })),
   stringContent.map((s) => ({ src: `(method = {RequestMethod.GET}, value = "${s}")`, value: s })),
   fc.constant({ src: "(min = 1, max = 2)" }),
+  fc.constant({ src: '(value = PATH + "/x")' }),
+  fc.constant({ src: "(Constants.PATH)" }),
   fc.constant({ src: '(x = @Inner("y"), z = {@Inner, @Inner("w")})' }),
 )
 
@@ -185,6 +191,12 @@ const expression = fc.oneof(
   fc.constantFrom(
     "new ArrayList<>()",
     "new HashMap<String, List<String>>()",
+    "new LinkedHashMap<String, Object[]>()",
+    "new BiFunction<String, String, String>() {\n    public String apply(String a, String b) { return a + b; }\n}",
+    "Collections.<String, Integer>emptyMap()",
+    "a < b",
+    "c > d",
+    "(Map<String, Integer>) x",
     "compute()",
     "List.of(1, 2)",
     "x -> x + 1",
@@ -528,11 +540,46 @@ const nestedClass = classDeclaration(null).map((g) => ({
   src: g.src.replace(/\bclass /, "static class "),
 }))
 
+/** `@interface`: an interface whose elements are methods, some with a default. */
+const annotationTypeDeclaration = className.chain((name) =>
+  fc
+    .tuple(
+      annotations,
+      fc.array(fc.tuple(type, ident, fc.option(expression)), { maxLength: 3 }),
+      fc.array(nl, { minLength: 1, maxLength: 3 }),
+    )
+    .map(([a, elements, seps]) => {
+      const src = elements
+        .map(
+          ([t, n, d], i) =>
+            `${seps[i % seps.length]}${t.src} ${n}()${d === null ? "" : ` default ${d}`};`,
+        )
+        .join("")
+      const cls: ExpectedClass = {
+        fqn: name,
+        kind: "interface",
+        annotations: a.model,
+        interfaces: [],
+        fields: [],
+        methods: elements.map(([t, n]) => ({
+          name: n,
+          returnType: t.model,
+          params: [],
+          annotations: [],
+          modifiers: [],
+        })),
+        recordComponents: [],
+      }
+      return { src: `${a.src}public @interface ${name} {${src}\n}`, model: [cls] }
+    }),
+)
+
 const topLevel = fc.oneof(
   { arbitrary: classDeclaration(nestedClass), weight: 4 },
   { arbitrary: interfaceDeclaration, weight: 1 },
   { arbitrary: recordDeclaration, weight: 1 },
   { arbitrary: enumDeclaration, weight: 1 },
+  { arbitrary: annotationTypeDeclaration, weight: 1 },
 )
 
 /** A Java source file and the classes it declares, with fqns that include the package. */

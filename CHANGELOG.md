@@ -31,9 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     so the controller is no longer missed;
   - fields initialized with a call or a constructor, such as `= new ArrayList<>()`, are no longer
     dropped, and `@Size(min = 1)` no longer turns into a field called `min`;
-  - generic methods, wildcards, varargs of arrays, `int a[]`, `sealed … permits`, comments
-    inside declarations, enum constants with bodies, anonymous classes and lambdas are read
-    correctly.
+  - generic methods, wildcards, varargs of arrays, `int a[]`, `sealed … permits`, interface
+    `default` methods, `@interface` types, type annotations such as `String @NonNull []`,
+    comments inside declarations, enum constants with bodies, anonymous classes, lambdas and
+    initializers such as `new HashMap<String, List<String>>()` are read correctly.
 
 ## [1.0.3] - 2026-10-05
 
