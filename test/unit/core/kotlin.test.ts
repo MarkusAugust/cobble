@@ -206,6 +206,19 @@ describe("kotlin parser regressions", () => {
     expect(cls.methods.map((m) => m.name)).toEqual(["g"])
   })
 
+  test("a lambda inside a call that spans lines stays in its template", () => {
+    const text =
+      'class A {\n  fun msg() = "names: ${format(\n      users.map { it.name },\n    )}"\n  val b = 1\n}'
+    const cls = parse(text).classes[0]
+    expect(cls.methods.map((m) => m.name)).toEqual(["msg"])
+    expect(cls.fields.map((f) => f.name)).toEqual(["b"])
+  })
+
+  test("a brace inside an open call on the same line closes the template", () => {
+    const text = 'class B {\n  val s = "${f(}"\n  val t = 2\n  val u = 0L\n}'
+    expect(fieldsOf(text)).toEqual(["s:String", "t:Int", "u:Long"])
+  })
+
   test("a declaration word or @ in the middle of a line doesn't end the expression", () => {
     const text = [
       "class A {",
