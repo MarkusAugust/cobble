@@ -18,7 +18,8 @@ export interface KotlinToken extends JavaToken {
   nl: boolean
 }
 
-// As the Kotlin compiler reads them: letters and `_`, then also digits and combining marks.
+// Letters and `_`, then also digits, as Kotlin's grammar has it. Combining marks are let through
+// too, so a name written with one keeps it instead of being cut where the mark is.
 const IDENT = /[\p{L}\p{Nl}_][\p{L}\p{Nl}\p{N}\p{M}_]*/uy
 const NUMBER = /[0-9](?:[eEpP][+-]|[0-9a-zA-Z_]|\.[0-9])*/y
 const MULTI_PUNCT = ["->", "::"]
