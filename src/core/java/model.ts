@@ -61,6 +61,12 @@ const COLLECTIONS = new Set([
   "Array",
   "Optional",
   "SortedSet",
+  // Kotlin
+  "MutableList",
+  "MutableSet",
+  "MutableCollection",
+  "MutableIterable",
+  "Sequence",
 ])
 const NO_PROPERTIES = new Set([
   "String",
@@ -185,7 +191,7 @@ export class JavaModel {
     for (const m of cls.methods) {
       if (m.params.length > 0 || m.modifiers.includes("static") || m.modifiers.includes("private"))
         continue
-      const getter = /^(get|is|has)([A-Z].*)$/.exec(m.name)
+      const getter = /^(get|is|has)(\p{Lu}.*)$/u.exec(m.name)
       if (getter && m.returnType.name !== "void")
         add({
           name: lowerFirst(getter[2]),
@@ -233,7 +239,7 @@ export class JavaModel {
         m.returnType.name === "void"
       )
         continue
-      if (/^(get|is|has)[A-Z]/.test(m.name)) continue
+      if (/^(get|is|has)\p{Lu}/u.test(m.name)) continue
       add({
         name: m.name,
         type: m.returnType,
@@ -632,7 +638,7 @@ export class JavaModel {
       const target = baseType ? this.classNamed(baseType.name) : undefined
       const m = target?.methods.find((x) => x.name === call.name)
       if (m) return m.returnType
-      if (baseType && /^(get|is|has)[A-Z]/.test(call.name)) {
+      if (baseType && /^(get|is|has)\p{Lu}/u.test(call.name)) {
         return this.propertiesOf(baseType).find(
           (p) => p.name === lowerFirst(call.name.replace(/^(get|is|has)/, "")),
         )?.type

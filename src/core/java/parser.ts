@@ -91,7 +91,7 @@ export function maskJava(text: string): string {
     const ch = text[i]
     const next = text[i + 1]
     if (ch === "/" && next === "/") {
-      while (i < n && text[i] !== "\n") out[i++] = " "
+      while (i < n && text[i] !== "\n" && text[i] !== "\r") out[i++] = " "
       continue
     }
     if (ch === "/" && next === "*") {
@@ -444,7 +444,8 @@ class DeclarationParser {
       const next = this.tokens[k + 1]
       if (
         t.kind === "ident" &&
-        t.value === "value" &&
+        // Spring's `path` is an alias for `value`.
+        (t.value === "value" || t.value === "path") &&
         next?.kind === "punct" &&
         next.value === "="
       ) {
@@ -909,7 +910,7 @@ const arrayOf = (type: JavaType): JavaType => ({
 /** String literals in a piece of source with their offsets (relative to the piece). */
 export function stringLiterals(source: string): { value: string; start: number; end: number }[] {
   const out: { value: string; start: number; end: number }[] = []
-  const re = /"((?:[^"\\\n]|\\.)*)"/g
+  const re = /"((?:[^"\\\n\r]|\\.)*)"/g
   for (const m of source.matchAll(re))
     out.push({ value: m[1].replace(/\\"/g, '"'), start: m.index, end: m.index + m[0].length })
   return out
