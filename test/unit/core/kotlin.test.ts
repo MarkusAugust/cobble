@@ -382,9 +382,12 @@ describe("kotlin names, half-typed types and annotation paths", () => {
     expect(cls.fields.map((f) => f.name)).toEqual(["cafe\u0301", "størrelse"])
   })
 
-  test("a property whose type is not written yet doesn't take the next line as its type", () => {
-    const cls = parse("class Draft {\n  val name:\n  val age: Int\n}").classes[0]
+  test("a property or function still being typed doesn't take the next line's declaration", () => {
+    const cls = parse(
+      "class Draft {\n  val name:\n  val age: Int\n  fun\n  fun real(x: Int): Int = x\n}",
+    ).classes[0]
     expect(cls.fields.map((f) => `${f.name}:${f.type.raw}`)).toEqual(["name:Object", "age:Int"])
+    expect(cls.methods.map((m) => m.name)).toEqual(["real"])
   })
 
   test("Spring's path attribute counts as the mapping's value", () => {
