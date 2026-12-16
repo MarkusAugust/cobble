@@ -34,9 +34,12 @@ const MAX_FILES = 4000
  */
 export class JvmIndex {
   private readonly parsed = new Map<string, { text: string; file: JavaFile }>()
-  /** The model, and the source roots and workspace folders it was built from. */
-  private model: { key: string; model: JavaModel } | undefined
-  private listing: { key: string; files: Promise<string[]> } | undefined
+  /**
+   * Models and source listings by source roots and workspace folders. Each workspace folder can
+   * have its own `pebble.java.sourceRoots`, so there can be several.
+   */
+  private readonly models = new Map<string, JavaModel>()
+  private readonly listings = new Map<string, Promise<string[]>>()
   private viewCache = new Map<string, string | null>()
   /** Increments whenever sources change; part of the spec cache key. */
   version = 0
@@ -46,14 +49,14 @@ export class JvmIndex {
   invalidate(changedPaths?: string[]) {
     if (!changedPaths) {
       this.parsed.clear()
-      this.listing = undefined
+      this.listings.clear()
     } else {
       // A path that was never parsed is a new file, so the folders have to be listed again.
       // Edited and deleted files are known; a deleted one just fails to read next time.
-      if (changedPaths.some((p) => !this.parsed.has(p))) this.listing = undefined
+      if (changedPaths.some((p) => !this.parsed.has(p))) this.listings.clear()
       for (const p of changedPaths) this.parsed.delete(p)
     }
-    this.model = undefined
+    this.models.clear()
     this.viewCache.clear()
     this.version++
   }
@@ -64,10 +67,12 @@ export class JvmIndex {
 
   async sourceFiles(sourceRoots: string[]): Promise<string[]> {
     const key = this.keyOf(sourceRoots)
-    if (!this.listing || this.listing.key !== key) {
-      this.listing = { key, files: this.scan(sourceRoots) }
+    let files = this.listings.get(key)
+    if (!files) {
+      files = this.scan(sourceRoots)
+      this.listings.set(key, files)
     }
-    return this.listing.files
+    return files
   }
 
   private async scan(sourceRoots: string[]): Promise<string[]> {
@@ -90,7 +95,8 @@ export class JvmIndex {
 
   async getModel(sourceRoots: string[]): Promise<JavaModel> {
     const key = this.keyOf(sourceRoots)
-    if (this.model?.key === key) return this.model.model
+    const cached = this.models.get(key)
+    if (cached) return cached
     const files: JavaFile[] = []
     for (const filePath of await this.sourceFiles(sourceRoots)) {
       let entry = this.parsed.get(filePath)
@@ -106,7 +112,7 @@ export class JvmIndex {
       files.push(entry.file)
     }
     const model = new JavaModel(files)
-    this.model = { key, model }
+    this.models.set(key, model)
     return model
   }
 

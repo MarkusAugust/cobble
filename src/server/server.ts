@@ -69,6 +69,7 @@ const jvm = new JvmIndex(fs)
 const workspaceFeatures = new WorkspaceFeatures(index)
 
 let hasConfigurationCapability = false
+let hasWorkspaceFolderCapability = false
 const settingsCache = new Map<string, Promise<PebbleSettings>>()
 const analysisCache = new Map<string, { version: number; analysis: Analysis; spec: Spec }>()
 const specCache = new Map<string, Spec>()
@@ -76,6 +77,7 @@ const pendingValidation = new Map<string, ReturnType<typeof setTimeout>>()
 
 connection.onInitialize((params): InitializeResult => {
   hasConfigurationCapability = !!params.capabilities.workspace?.configuration
+  hasWorkspaceFolderCapability = !!params.capabilities.workspace?.workspaceFolders
   fs.setWorkspaceFolders((params.workspaceFolders ?? []).map((f) => f.uri))
   return {
     capabilities: {
@@ -115,21 +117,25 @@ connection.onInitialized(() => {
     connection.client
       .register(DidChangeConfigurationNotification.type, undefined)
       .catch((err) => connection.console.error(`configuration registration failed: ${err}`))
-  connection.workspace.onDidChangeWorkspaceFolders(() => {
-    connection.workspace
-      .getWorkspaceFolders()
-      .then((folders) => {
-        fs.setWorkspaceFolders((folders ?? []).map((f) => f.uri))
-        // Templates and Java or Kotlin sources in the added or removed folders.
-        fs.invalidate()
-        index.invalidate()
-        jvm.invalidate()
-        specCache.clear()
-        analysisCache.clear()
-        for (const doc of documents.all()) scheduleValidation(doc)
-      })
-      .catch((err) => connection.console.error(`workspace folder update failed: ${err}`))
-  })
+  // Registering throws when the client can't send folder changes.
+  if (hasWorkspaceFolderCapability) {
+    connection.workspace.onDidChangeWorkspaceFolders(() => {
+      connection.workspace
+        .getWorkspaceFolders()
+        .then((folders) => {
+          fs.setWorkspaceFolders((folders ?? []).map((f) => f.uri))
+          // Templates, sources and settings of the added or removed folders.
+          fs.invalidate()
+          settingsCache.clear()
+          index.invalidate()
+          jvm.invalidate()
+          specCache.clear()
+          analysisCache.clear()
+          for (const doc of documents.all()) scheduleValidation(doc)
+        })
+        .catch((err) => connection.console.error(`workspace folder update failed: ${err}`))
+    })
+  }
   connection.console.log("Pebble language server ready")
 })
 

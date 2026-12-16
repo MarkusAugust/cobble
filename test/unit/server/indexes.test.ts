@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -12,9 +12,14 @@ import { TemplateIndex } from "../../../src/server/templates"
 /** A file system on a temporary folder that counts directory listings. */
 class CountingFileSystem extends NodeTemplateFileSystem {
   listings = 0
+  reads = 0
   override async readDir(dirPath: string) {
     this.listings++
     return super.readDir(dirPath)
+  }
+  override async readText(filePath: string) {
+    this.reads++
+    return super.readText(filePath)
   }
 }
 
@@ -56,6 +61,26 @@ describe("Java and Kotlin index", () => {
     expect(await classNames(jvm)).toEqual(["A"])
   })
 
+  test("folders with different source roots keep their own models", async () => {
+    const fs = new CountingFileSystem()
+    fs.setWorkspaceFolders([folderUri(root)])
+    mkdirSync(join(root, "a"))
+    mkdirSync(join(root, "b"))
+    writeFileSync(join(root, "a", "A.java"), "class A {}")
+    writeFileSync(join(root, "b", "B.kt"), "class B")
+    const jvm = new JvmIndex(fs)
+    const a = await jvm.getModel(["a"])
+    const b = await jvm.getModel(["b"])
+    expect([!!a.classNamed("A"), !!a.classNamed("B")]).toEqual([true, false])
+    expect([!!b.classNamed("A"), !!b.classNamed("B")]).toEqual([false, true])
+    const listed = fs.listings
+    for (let i = 0; i < 3; i++) {
+      expect(await jvm.getModel(["a"])).toBe(a)
+      expect(await jvm.getModel(["b"])).toBe(b)
+    }
+    expect(fs.listings).toBe(listed)
+  })
+
   test("a new workspace folder is scanned even before any source changes", async () => {
     const fs = new NodeTemplateFileSystem()
     const jvm = new JvmIndex(fs)
@@ -79,6 +104,21 @@ describe("template index", () => {
     expect(codes(await index.analysisOf(file, []))).toEqual(["E002"])
     expect(codes(await index.analysisOf(file, ["mytag"]))).toEqual([])
     expect(codes(await index.analysisOf(file, []))).toEqual(["E002"])
+  })
+
+  test("templates read with different custom tags are each parsed once", async () => {
+    const fs = new CountingFileSystem()
+    const file = join(root, "c.peb")
+    writeFileSync(file, template)
+    const index = new TemplateIndex(fs, new TextDocuments(TextDocument))
+    await index.analysisOf(file, [])
+    await index.analysisOf(file, ["mytag"])
+    const reads = fs.reads
+    for (let i = 0; i < 3; i++) {
+      expect(codes(await index.analysisOf(file, []))).toEqual(["E002"])
+      expect(codes(await index.analysisOf(file, ["mytag"]))).toEqual([])
+    }
+    expect(fs.reads).toBe(reads)
   })
 
   test("an analysis of an open document follows the custom tags too", async () => {

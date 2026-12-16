@@ -72,6 +72,7 @@ describe("code actions", () => {
       "<div>\r\n  {% if x %}\r\n    hi\r\n  {% endif %}\r\n",
     )
     expect(apply("{% if x %}\r\n  hi")).toBe("{% if x %}\r\n  hi\r\n{% endif %}\r\n")
+    expect(apply("<a>\r  {% if x %}\r    hi")).toBe("<a>\r  {% if x %}\r    hi\r  {% endif %}\r")
     // Random lines of a CRLF file: the fix adds no bare \n.
     const line = fc.constantFrom("hi", "  {{ x }}", "<p>", "  ", "{# c #}")
     fc.assert(
