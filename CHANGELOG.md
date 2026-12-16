@@ -21,7 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in the language server and leaves the file without any features.
 - An emoji or other character outside the Basic Multilingual Plane in an expression is reported
   as one unexpected character instead of two broken halves, and an unexpected character is
-  reported once instead of twice.
+  reported once instead of twice. The same goes for other syntax errors the parser used to
+  report twice at the same place, such as `{{]`.
 - A syntax error at the very end of a file is placed at the end of the text instead of one
   character past it.
 

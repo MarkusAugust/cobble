@@ -24,7 +24,7 @@ describe("parser properties", () => {
   test("a valid template parses without diagnostics into the nodes it was built from", () => {
     fc.assert(
       fc.property(validTemplate, (t) => {
-        const result = parse(t.src)
+        const result = parse(t.src, { customTags: ["mytag"] })
         expect(result.diagnostics).toEqual([])
         expect(mergeText(result.ast.body.map((n) => n.type))).toEqual(t.types)
         checkParse(t.src, result)
@@ -78,44 +78,88 @@ describe("parser properties", () => {
 })
 
 describe("unterminated strings", () => {
-  const content = fc.string({
-    unit: fc.constantFrom(...("abc xyz-+.,:;!?æøå😀".match(/./gu) ?? []), " #{ x } "),
-    maxLength: 8,
-  })
-  /** A tag whose string never closes; anything after `}}` belongs to the text that follows. */
-  const unterminated = fc.oneof(
-    content.map((c) => ({ src: `{{ "${c} }}`, quote: '"' })),
-    content.map((c) => ({ src: `{{ "${c} }} #{ $ }`, quote: '"' })),
-    content.map((c) => ({ src: `<p>{{- '${c} -}}</p>`, quote: "'" })),
-    content.map((c) => ({ src: `{% set x = "${c} %}`, quote: '"' })),
-  )
+  const CUSTOM = { customTags: ["mytag"] }
+  const letters = fc.constantFrom(..."abcxyz".split(""))
+  /**
+   * The inside of a string that never closes. It starts with a letter, so a later string
+   * can't read the rest of the tag as valid text after a closing quote.
+   */
+  const content = (otherClose: string) =>
+    fc
+      .tuple(
+        letters,
+        fc.string({
+          unit: fc.constantFrom(
+            ...("abc xyz-+.,:;!?æøå😀".match(/./gu) ?? []),
+            " #{ x } ",
+            otherClose,
+          ),
+          maxLength: 8,
+        }),
+      )
+      .map(([a, rest]) => a + rest)
+  /** A tag whose string never closes, and the delimiter (with its trim marker) it must end at. */
+  const unterminated = (q: string) =>
+    fc.oneof(
+      fc
+        .tuple(content(" %} "), fc.constantFrom("}}", "-}}"), fc.constantFrom("", " #{ $ }"))
+        .map(([c, close, after]) => ({ src: `{{ ${q}${c} ${close}${after}`, close })),
+      fc
+        .tuple(content(" %} "), fc.constantFrom("}}", "-}}"))
+        .map(([c, close]) => ({ src: `<p>{{- ${q}${c} ${close}</p>`, close })),
+      fc
+        .tuple(content(" }} "), fc.constantFrom("%}", "-%}"))
+        .map(([c, close]) => ({ src: `{% set x = ${q}${c} ${close}`, close })),
+    )
   const separator = fc.constantFrom("", "\n", "\r\n", "\r", " ")
+  /** Text after the tag that closes the string, followed by something that can't follow it. */
+  const decoy = (q: string) => fc.constantFrom("", `<a class=${q}x${q}>`)
+  /** Several such tags in a row, all with the same kind of quote, maybe after a custom tag. */
+  const heads = fc.constantFrom('"', "'").chain((q) =>
+    fc
+      .tuple(
+        fc.constantFrom("", `{% mytag ${q}q%}${q} foo %}`),
+        fc.array(fc.tuple(unterminated(q), separator, decoy(q)), { minLength: 1, maxLength: 4 }),
+      )
+      .map(([custom, tags]) => ({
+        quote: q,
+        src: custom + tags.map(([t, sep, d]) => t.src + sep + d).join(""),
+        closes: tags.map(([t]) => t.close),
+      })),
+  )
 
   const shape = (nodes: ast.Node[], from: number) =>
     nodes
       .filter((n) => n.type !== "Text" && n.range.start >= from)
       .map((n) => `${n.type} ${n.range.start - from}-${n.range.end - from}`)
 
-  test("a string that never closes ends at the close delimiter and leaves later tags alone", () => {
+  test("strings that never close end at their close delimiter and leave later tags alone", () => {
     fc.assert(
-      fc.property(unterminated, separator, validTemplate, (prefix, sep, t) => {
-        fc.pre(!t.src.includes(prefix.quote))
-        const head = prefix.src + sep
-        const after = parse(head + t.src)
-        checkParse(head + t.src, after)
-        expect(shape(after.ast.body, head.length)).toEqual(shape(parse(t.src).ast.body, 0))
-        expect(after.diagnostics.map((d) => d.code)).toEqual(["E001"])
+      fc.property(heads, separator, validTemplate, (head, sep, t) => {
+        fc.pre(!t.src.includes(head.quote))
+        const before = head.src + sep
+        const text = before + t.src
+        const after = parse(text, CUSTOM)
+        checkParse(text, after)
+        expect(shape(after.ast.body, before.length)).toEqual(
+          shape(parse(t.src, CUSTOM).ast.body, 0),
+        )
+        expect(after.diagnostics.map((d) => d.code)).toEqual(head.closes.map(() => "E001"))
+        // Each cut string is followed by its delimiter, trim marker included.
+        const closes = after.tokens.flatMap((tok, i) =>
+          tok.kind === "string" && tok.unterminated ? [after.tokens[i + 1]?.value] : [],
+        )
+        expect(closes).toEqual(head.closes)
       }),
     )
   })
 
   test("a string closed by a later quote stays in bounds", () => {
     fc.assert(
-      fc.property(unterminated, separator, anyTemplate, (prefix, sep, rest) => {
-        const text = prefix.src + sep + rest
-        const result = parse(text)
+      fc.property(heads, separator, anyTemplate, (head, sep, rest) => {
+        const text = head.src + sep + rest
         // The text may well be valid: in `{{ " }}{% import "}}" %}` the string is ` }}{% import `.
-        checkParse(text, result)
+        checkParse(text, parse(text, CUSTOM))
       }),
     )
   })
@@ -199,16 +243,20 @@ describe("deep nesting", () => {
 
   test("mixed nesting counts every level, also across string interpolations", () => {
     fc.assert(
-      fc.property(fc.array(fc.constantFrom(...MIXABLE), { maxLength: 900 }), (levels) => {
-        const opens = levels.map((n) => n.open).join("")
-        const closes = levels
-          .map((n) => n.close)
-          .reverse()
-          .join("")
-        const codes = analyzeDeep(`{{ ${opens}x${closes} }}`)
-        if (levels.length >= SURELY_TOO_DEEP) expect(codes).toContain("E008")
-        if (levels.length <= SURELY_ALLOWED) expect(codes).toEqual([])
-      }),
+      // `size: "max"`: without it fast-check never makes an array longer than about 10.
+      fc.property(
+        fc.array(fc.constantFrom(...MIXABLE), { maxLength: 900, size: "max" }),
+        (levels) => {
+          const opens = levels.map((n) => n.open).join("")
+          const closes = levels
+            .map((n) => n.close)
+            .reverse()
+            .join("")
+          const codes = analyzeDeep(`{{ ${opens}x${closes} }}`)
+          if (levels.length >= SURELY_TOO_DEEP) expect(codes).toContain("E008")
+          if (levels.length <= SURELY_ALLOWED) expect(codes).toEqual([])
+        },
+      ),
       { numRuns: 30 },
     )
   })

@@ -1101,5 +1101,13 @@ export function parse(text: string, options: ParseOptions = {}): ParseResult {
   const lexed = lex(text)
   const parser = new Parser(text, lexed.tokens, lexed.diagnostics, options)
   const ast = parser.parseTemplate()
-  return { ast, diagnostics: parser.diagnostics, tokens: lexed.tokens }
+  // The lexer and the parser can both report the same bad token; keep the first report.
+  const seen = new Set<string>()
+  const diagnostics = parser.diagnostics.filter((d) => {
+    const key = `${d.code} ${d.start} ${d.end}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+  return { ast, diagnostics, tokens: lexed.tokens }
 }

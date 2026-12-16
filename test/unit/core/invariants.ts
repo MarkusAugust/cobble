@@ -131,6 +131,12 @@ export function checkParse(text: string, result: ParseResult) {
   expect(last.start).toBe(text.length)
   checkTokens(text, result.tokens, { start: 0, end: text.length })
   for (const d of result.diagnostics) expectRange(text, d.start, d.end, `diagnostic ${d.code}`)
+  // No problem is reported twice.
+  const keys = result.diagnostics.map((d) => `${d.code} ${d.start}-${d.end}`)
+  expect(
+    keys.filter((k, i) => keys.indexOf(k) !== i),
+    "diagnostics reported twice",
+  ).toEqual([])
   expect(result.ast.range).toEqual({ start: 0, end: text.length })
   checkNode(text, result.ast, null, "Template")
 }
