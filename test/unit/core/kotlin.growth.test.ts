@@ -18,6 +18,7 @@ const SHAPES: Record<string, (n: number) => string> = {
   "unclosed parentheses in parameters": (n) => `fun f(${"a: (".repeat(n)}`,
   "nested classes": (n) => `${"class A { ".repeat(n)}${"} ".repeat(n)}`,
   "lone unclosed angles": (n) => `class A { ${"val a b<".repeat(n)} }`,
+  "type parameters that never close": (n) => `class A {\n${"val <\n".repeat(n)}}`,
   "unclosed line templates": (n) => `class A {\n${'  val a = "${x\n'.repeat(n)}}`,
   "unclosed templates in one line": (n) => `val a = ${'"${'.repeat(n)}`,
   "nested templates": (n) => `val a = ${'"${'.repeat(n)}x${'}"'.repeat(n)}`,

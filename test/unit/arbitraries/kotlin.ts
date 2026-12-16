@@ -76,7 +76,10 @@ const ident = fc.oneof(
   },
   { arbitrary: fc.constantFrom("ærlig", "名前", "_x"), weight: 1 },
 )
-const className = fc.stringMatching(/^[A-Z][a-zA-Z0-9]{0,6}$/)
+const className = fc.oneof(
+  { arbitrary: fc.stringMatching(/^[A-Z][a-zA-Z0-9]{0,6}$/), weight: 9 },
+  { arbitrary: fc.constant("`My Class`"), weight: 1 },
+)
 
 /** Line string contents, with templates that hold quotes, braces and strings of their own. */
 const stringContent = fc
@@ -97,6 +100,7 @@ const stringContent = fc
       '${if (a) "{" else "}"}',
       '${"${"\\""}"}',
       "${ {1}() }",
+      '${xs.map { it }.joinToString("}")}',
     ),
     { maxLength: 6 },
   )
@@ -104,11 +108,27 @@ const stringContent = fc
 
 /** Raw string contents: line breaks, lone quotes and templates, but never `"""`. */
 const rawContent = fc
-  .array(fc.constantFrom("a", "\n", '"', '""', "{", "}", "$x", '${"\\"\\"\\""}', '${"}"}', "\\"), {
-    maxLength: 6,
-  })
+  .array(
+    fc.constantFrom(
+      "a",
+      "\n",
+      '"',
+      '""',
+      "{",
+      "}",
+      "$x",
+      '${"\\"\\"\\""}',
+      '${"}"}',
+      '${"""}"""}',
+      "\\",
+    ),
+    {
+      maxLength: 6,
+    },
+  )
   .map((parts) => parts.join(""))
-  .filter((s) => !s.endsWith('"') && !s.includes('"""'))
+  // A raw string in a template may hold `"""`; anywhere else it would end the string.
+  .filter((s) => !s.endsWith('"') && !s.replaceAll('${"""}"""}', "").includes('"""'))
 
 const stringLiteral = fc.oneof(
   { arbitrary: stringContent.map((s) => ({ src: `"${s}"`, value: s })), weight: 4 },
@@ -392,10 +412,12 @@ const functionWith = (bodies: fc.Arbitrary<BodyKind>): fc.Arbitrary<Gen<Expected
       bodies,
       block,
       expression,
+      fc.boolean(),
     )
-    .map(([a, vis, extra, tp, recv, n, p, ret, kind, b, e]) => {
+    .map(([a, vis, extra, tp, recv, n, p, ret, kind, b, e, where]) => {
       const mods = [...vis, ...extra]
-      const retSrc = ret ? `: ${ret.src}` : ""
+      const whereSrc = where && tp.startsWith("<T") ? " where T : Any" : ""
+      const retSrc = (ret ? `: ${ret.src}` : "") + whereSrc
       const bodySrc = kind === "block" ? ` ${b}` : kind === "expression" ? ` = ${e}` : ""
       const returnType = ret ? ret.model : kind === "expression" ? shape("Object") : shape("void")
       return {
@@ -571,7 +593,7 @@ const classDeclaration = (
       ([, , , , , , , , , entries]) => new Set(entries.map(([e]) => e)).size === entries.length,
     )
     .map(([rawName, a, mods, tp, ctor, supers, members, seps, withBody, entries]) => {
-      const name = keyword === "companion" ? rawName || "Companion" : rawName
+      const name = keyword === "companion" ? rawName || "Companion" : rawName.replace(/`/g, "")
       const m = renderMembers(members, seps)
       const isInterface = keyword === "interface"
       const head =

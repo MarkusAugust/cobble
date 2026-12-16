@@ -149,6 +149,32 @@ describe("kotlin parser regressions", () => {
     ])
   })
 
+  test("braces inside a template are counted, so a quote after them stays in the template", () => {
+    const text = [
+      "class A {",
+      '    val s = "${list.map { it }.joinToString("}")}"',
+      '    val r = """a ${"""}"""} b"""',
+      "    val b = 1",
+      "}",
+    ].join("\n")
+    expect(fieldsOf(text)).toEqual(["s:String", "r:String", "b:Int"])
+  })
+
+  test("a nullable extension property is no field, and a where clause keeps the body", () => {
+    const text = [
+      "class A {",
+      "    val String?.x: Int get() = 1",
+      "    val f: suspend String.() -> Unit = {}",
+      "    fun <T> g(x: T): T where T : Any = x",
+      "}",
+    ].join("\n")
+    const cls = parse(text).classes[0]
+    expect(cls.fields.map((f) => `${f.name}:${f.type.raw}`)).toEqual([
+      "f:suspend String.() -> Unit",
+    ])
+    expect(cls.methods[0]).toMatchObject({ name: "g", body: "return x" })
+  })
+
   test("a nested block comment doesn't end at its first */", () => {
     const text = "class A {\n    /* outer /* inner */ val hidden = 1 */\n    val shown = 2\n}"
     expect(fieldsOf(text)).toEqual(["shown:Int"])
