@@ -233,6 +233,15 @@ describe("lexer", () => {
     expect(lex('{% mytag "a%}" foo %}').tokens[2]).toMatchObject({ kind: "string", value: "a%}" })
   })
 
+  test("a custom tag keeps its string whole after a cut string reached into it", () => {
+    // The cut string runs past `\"`, where the custom tag's string starts. The stray `\` gives E006.
+    const r = lex('{{ "a }} {% mytag \\"x %} y" foo %}')
+    expect(r.diagnostics.map((d) => d.code)).toEqual(["E001", "E006"])
+    expect(r.tokens.find((t) => t.kind === "string" && !t.unterminated)).toMatchObject({
+      value: "x %} y",
+    })
+  })
+
   test("a string cut at the close delimiter keeps the trim marker on the delimiter", () => {
     const r = lex('{{- "abc -}}\n<p>')
     expect(r.tokens[1]).toMatchObject({ kind: "string", value: "abc ", unterminated: true })
