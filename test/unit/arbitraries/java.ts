@@ -10,6 +10,7 @@ import { fc } from "../property"
 export interface TypeShape {
   name: string
   args: (TypeShape | null)[]
+  raw: string
 }
 
 export interface ExpectedAnnotation {
@@ -80,13 +81,14 @@ const className = fc.stringMatching(/^[A-Z][a-zA-Z0-9]{0,6}$/)
 
 /** String contents with the characters that confuse a parser that doesn't know about strings. */
 const stringContent = fc.string({
-  unit: fc.constantFrom(..."ab /{}();=@,<>:-#".split(""), "{{", "%}", "😀"),
+  unit: fc.constantFrom(..."ab /{}();=@,<>:-#".split(""), "{{", "%}", "😀", '\\"', "\\\\", "'"),
   maxLength: 8,
 })
 
 // ----- types -----
 
-const shape = (name: string, args: (TypeShape | null)[] = []): TypeShape => ({ name, args })
+const shape = (name: string, args: TypeShape[] = [], raw = name): TypeShape => ({ name, args, raw })
+const arrayOf = (t: TypeShape): TypeShape => shape("Array", [t], `${t.raw}[]`)
 const opt = (s: string) => fc.constantFrom("", s)
 
 const { refType, type } = fc.letrec<{ refType: Gen<TypeShape>; type: Gen<TypeShape> }>((tie) => {
@@ -96,7 +98,7 @@ const { refType, type } = fc.letrec<{ refType: Gen<TypeShape>; type: Gen<TypeSha
       .map((n) => ({ src: n, model: shape(n) })),
     fc
       .constantFrom("java.util.Date", "java.time.LocalDate", "com.example.User")
-      .map((n) => ({ src: n, model: shape(n.split(".").pop() as string) })),
+      .map((n) => ({ src: n, model: shape(n.split(".").pop() as string, [], n) })),
   )
   const generic = fc
     .tuple(
@@ -109,15 +111,21 @@ const { refType, type } = fc.letrec<{ refType: Gen<TypeShape>; type: Gen<TypeSha
       model: shape(
         n.split(".").pop() as string,
         args.map((a) => a.model),
+        `${n}<${args.map((a) => a.model.raw).join(", ")}>`,
       ),
     }))
   const wildcard = fc.oneof(
-    fc.constant({ src: "?", model: null }),
+    // A wildcard reads as its bound, or as Object.
+    fc.constant({ src: "?", model: shape("Object", [], "?") }),
     fc
       .tuple(fc.constantFrom("extends", "super"), tie("refType"))
-      .map(([k, t]) => ({ src: `? ${k} ${t.src}`, model: null })),
+      .filter(([, t]) => !t.src.startsWith("?"))
+      .map(([k, t]) => ({
+        src: `? ${k} ${t.src}`,
+        model: { ...t.model, raw: `? ${k} ${t.model.raw}` },
+      })),
   )
-  const array = tie("type").map((t) => ({ src: `${t.src}[]`, model: shape("Array", [t.model]) }))
+  const array = tie("type").map((t) => ({ src: `${t.src}[]`, model: arrayOf(t.model) }))
   return {
     refType: fc.oneof({ maxDepth: 2, depthIdentifier: "type" }, simple, generic, array, wildcard),
     type: fc.oneof(
@@ -183,7 +191,7 @@ const expression = fc.oneof(
     "() -> { return 1; }",
     "a ? b : c",
     "{1, 2, 3}",
-    '"""\n    text { ; }\n    """',
+    '"""\n    text " "" { ; } \\""" end\n    """',
     "new Comparator<String>() {\n    public int compare(String a, String b) { return 0; }\n}",
   ),
 )
@@ -232,7 +240,7 @@ const field: fc.Arbitrary<Gen<ExpectedField[]>> = fc
       .join(`,${s}`)};`,
     model: declarators.map(([n, init, dims]) => ({
       name: n,
-      type: dims ? shape("Array", [t.model]) : t.model,
+      type: dims ? arrayOf(t.model) : t.model,
       annotations: a.model,
       modifiers: mods,
       ...(init === null ? {} : { initializer: init }),
@@ -241,10 +249,10 @@ const field: fc.Arbitrary<Gen<ExpectedField[]>> = fc
   .filter((f) => new Set(f.model.map((x) => x.name)).size === f.model.length)
 
 const param: fc.Arbitrary<Gen<ExpectedParam>> = fc
-  .tuple(annotations, fc.boolean(), type, ident)
-  .map(([a, fin, t, n]) => ({
-    src: `${a.src}${fin ? "final " : ""}${t.src} ${n}`,
-    model: { name: n, type: t.model, annotations: a.model },
+  .tuple(annotations, fc.boolean(), type, ident, fc.boolean())
+  .map(([a, fin, t, n, dims]) => ({
+    src: `${a.src}${fin ? "final " : ""}${t.src} ${n}${dims ? "[]" : ""}`,
+    model: { name: n, type: dims ? arrayOf(t.model) : t.model, annotations: a.model },
   }))
 
 const params = fc
@@ -255,7 +263,7 @@ const params = fc
       const [t, n] = varargs
       all.push({
         src: `${t.src}... ${n}`,
-        model: { name: n, type: shape("Array", [t.model]), annotations: [] },
+        model: { name: n, type: arrayOf(t.model), annotations: [] },
       })
     }
     return { src: all.map((p) => p.src).join(`,${s}`), model: all.map((p) => p.model) }
@@ -274,27 +282,35 @@ const throwsClause = fc.constantFrom(
   " throws IOException, java.sql.SQLException",
 )
 
-const method: fc.Arbitrary<Gen<ExpectedMethod>> = fc
-  .tuple(
-    annotations,
-    methodModifiers,
-    typeParameters,
-    fc.oneof(type, fc.constant({ src: "void", model: shape("void") })),
-    ident,
-    params,
-    throwsClause,
-    fc.oneof({ arbitrary: body, weight: 4 }, { arbitrary: fc.constant(";"), weight: 1 }),
-  )
-  .map(([a, mods, tp, ret, n, p, th, b]) => ({
-    src: `${a.src}${mods.map((m) => `${m} `).join("")}${tp}${ret.src} ${n}(${p.src})${th} ${b}`,
-    model: {
-      name: n,
-      returnType: ret.model,
-      params: p.model,
-      annotations: a.model,
-      modifiers: mods,
-    },
-  }))
+const methodWith = (modifiers: fc.Arbitrary<string[]>): fc.Arbitrary<Gen<ExpectedMethod>> =>
+  fc
+    .tuple(
+      annotations,
+      modifiers,
+      typeParameters,
+      fc.oneof(type, fc.constant({ src: "void", model: shape("void") })),
+      ident,
+      params,
+      throwsClause,
+      fc.oneof({ arbitrary: body, weight: 4 }, { arbitrary: fc.constant(";"), weight: 1 }),
+    )
+    .map(([a, mods, tp, ret, n, p, th, b]) => ({
+      src: `${a.src}${mods.map((m) => `${m} `).join("")}${tp}${ret.src} ${n}(${p.src})${th} ${b}`,
+      model: {
+        name: n,
+        returnType: ret.model,
+        params: p.model,
+        annotations: a.model,
+        modifiers: mods,
+      },
+    }))
+
+const method = methodWith(methodModifiers)
+
+/** Interface methods: abstract, or with a body as `default`, `static` or `private` methods. */
+const interfaceMethod = methodWith(
+  fc.constantFrom([], ["public"], ["default"], ["public", "default"], ["static"], ["private"]),
+)
 
 const constructor = (cls: string): fc.Arbitrary<Gen<ExpectedMethod>> =>
   fc.tuple(annotations, visibility, params, body).map(([a, mods, p, b]) => ({
@@ -358,7 +374,7 @@ function renderMembers(members: Member[], separators: string[]) {
 }
 
 const supertypes = fc.array(
-  refType.filter((t) => t.model !== null),
+  refType.filter((t) => !t.src.startsWith("?")),
   { maxLength: 2 },
 )
 
@@ -373,7 +389,7 @@ const classDeclaration = (nested: fc.Arbitrary<Gen<ExpectedClass[]>> | null) =>
         annotations,
         fc.constantFrom([], ["public"], ["public", "abstract"], ["final"], ["static"], ["sealed"]),
         fc.constantFrom("", "<T>", "<T extends Comparable<T>>", "<T extends Number & Runnable>"),
-        fc.option(refType.filter((t) => t.model !== null)),
+        fc.option(refType.filter((t) => !t.src.startsWith("?"))),
         supertypes,
         membersOf(name, nested),
         fc.array(nl, { minLength: 1, maxLength: 3 }),
@@ -403,7 +419,7 @@ const interfaceDeclaration = className.chain((name) =>
       supertypes,
       fc.array(
         fc.oneof(
-          method.map((g) => ({ ...g, src: g.src })),
+          interfaceMethod,
           fc
             .tuple(type, ident, expression)
             .map(([t, n, e]) => ({ field: { src: `${t.src} ${n} = ${e};`, name: n, t, e } })),

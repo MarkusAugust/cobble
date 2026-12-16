@@ -12,7 +12,7 @@ export interface JavaToken {
 }
 
 const IDENT = /[\p{L}_$][\p{L}\p{N}_$]*/uy
-const NUMBER = /[0-9](?:[0-9a-zA-Z_]|\.[0-9]|[eEpP][+-])*/y
+const NUMBER = /[0-9](?:[eEpP][+-]|[0-9a-zA-Z_]|\.[0-9])*/y
 const SPACE = /\s+/y
 const MULTI_PUNCT = ["...", "->", "::"]
 
