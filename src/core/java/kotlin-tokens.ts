@@ -7,8 +7,8 @@ import type { JavaToken } from "./tokens"
  *
  * A string is one token, string templates included: `"a ${b["c"]} d"` is a single string even
  * though it holds quotes and braces. It never throws, and it takes time linear in the input:
- * - a line string ends at its line break when it isn't closed, and so does a `${…}` in it
- *   unless a bracket in the template is still open at the break;
+ * - a line string ends at its line break when it isn't closed; a `${…}` in it may span lines,
+ *   but one that never closes properly ends the string at its first line break;
  * - a raw string `"""…"""` or a block comment that isn't closed runs to the end of the text;
  * - templates nest at most MAX_TEMPLATE_DEPTH deep; deeper, `${` is plain text.
  */
@@ -112,10 +112,10 @@ class Scanner {
   }
 
   /**
-   * End of the code in a `${…}` that starts at `i`, just past its `}`. In a line string
-   * (`inLine`) the code may go on over several lines while a bracket in it is open, as in
-   * `"${format(\n  a,\n)}"`; a line break with all brackets closed ends it, unclosed. So does
-   * the end of the text, and then the string ends at the template's first line break.
+   * End of the code in a `${…}` that starts at `i`, just past its `}`. As in Kotlin, the code
+   * may go on over several lines, also in a line string. In a line string a template that is
+   * never closed, or whose `}` comes while a `(` or `[` in it is still open, is taken as half
+   * written: the string then ends at the template's first line break.
    */
   template(i: number, depth: number, inLine: boolean): { end: number; closed: boolean } {
     const text = this.text
@@ -129,7 +129,7 @@ class Scanner {
         let k = i
         while (!isBreak(text[k])) k++
         if (firstBreak === -1) firstBreak = k
-        if ((braces === 0 && brackets === 0) || this.strictLines) return { end: k, closed: false }
+        if (this.strictLines) return { end: k, closed: false }
       }
       i = space.end
       if (i >= n) break
