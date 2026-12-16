@@ -16,13 +16,14 @@ import type { NodeTemplateFileSystem } from "./fs"
  * (open editors take precedence) and builds the relationship graph.
  */
 export class TemplateIndex {
-  /** Analyses with the custom tags they were parsed with, since those change the parse. */
-  private readonly diskCache = new Map<string, { tags: string; analysis: Analysis }>()
-  private readonly docCache = new Map<
-    string,
-    { version: number; tags: string; analysis: Analysis }
-  >()
-  private listing: { key: string; files: Promise<string[]> } | undefined
+  /**
+   * Analyses by file and by the custom tags they were parsed with, since those change the
+   * parse and each workspace folder can have its own.
+   */
+  private readonly diskCache = new Map<string, Map<string, Analysis>>()
+  private readonly docCache = new Map<string, { version: number; byTags: Map<string, Analysis> }>()
+  /** Template listings by settings, which can also differ between workspace folders. */
+  private readonly listings = new Map<string, Promise<string[]>>()
 
   constructor(
     private readonly fs: NodeTemplateFileSystem,
@@ -31,13 +32,9 @@ export class TemplateIndex {
 
   /** Drops disk caches; called on watched-file events. */
   invalidate(changedPaths?: string[]) {
-    if (!changedPaths) {
-      this.diskCache.clear()
-      this.listing = undefined
-      return
-    }
-    for (const p of changedPaths) this.diskCache.delete(p)
-    this.listing = undefined
+    if (!changedPaths) this.diskCache.clear()
+    else for (const p of changedPaths) this.diskCache.delete(p)
+    this.listings.clear()
   }
 
   invalidateDocument(uri: string) {
@@ -51,13 +48,14 @@ export class TemplateIndex {
 
   async allFiles(settings: TemplateSettings): Promise<string[]> {
     const key = JSON.stringify([settings, this.fs.workspaceFolders])
-    if (!this.listing || this.listing.key !== key) {
-      const files = listTemplates(undefined, settings, this.fs, 6).then((list) => [
+    let files = this.listings.get(key)
+    if (!files) {
+      files = listTemplates(undefined, settings, this.fs, 6).then((list) => [
         ...new Set(list.map((t) => t.filePath)),
       ])
-      this.listing = { key, files }
+      this.listings.set(key, files)
     }
-    return this.listing.files
+    return files
   }
 
   /** Analysis of a template file, from the open editor when available, otherwise from disk. */
@@ -67,18 +65,29 @@ export class TemplateIndex {
       .all()
       .find((d) => d.uri.startsWith("file:") && fileURLToPath(d.uri) === filePath)
     if (open) {
-      const cached = this.docCache.get(open.uri)
-      if (cached && cached.version === open.version && cached.tags === tags) return cached.analysis
-      const analysis = analyze(open.getText(), { customTags })
-      this.docCache.set(open.uri, { version: open.version, tags, analysis })
+      let entry = this.docCache.get(open.uri)
+      if (entry?.version !== open.version) {
+        entry = { version: open.version, byTags: new Map() }
+        this.docCache.set(open.uri, entry)
+      }
+      let analysis = entry.byTags.get(tags)
+      if (!analysis) {
+        analysis = analyze(open.getText(), { customTags })
+        entry.byTags.set(tags, analysis)
+      }
       return analysis
     }
-    const cached = this.diskCache.get(filePath)
-    if (cached?.tags === tags) return cached.analysis
+    const cached = this.diskCache.get(filePath)?.get(tags)
+    if (cached) return cached
     const text = await this.fs.readText(filePath)
     if (text === null) return null
     const analysis = analyze(text, { customTags })
-    this.diskCache.set(filePath, { tags, analysis })
+    let byTags = this.diskCache.get(filePath)
+    if (!byTags) {
+      byTags = new Map()
+      this.diskCache.set(filePath, byTags)
+    }
+    byTags.set(tags, analysis)
     return analysis
   }
 

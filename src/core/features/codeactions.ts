@@ -21,7 +21,8 @@ export type CodeAction =
     }
 
 const indentOf = (text: string, offset: number): string => {
-  const lineStart = text.lastIndexOf("\n", offset - 1) + 1
+  const lineStart =
+    Math.max(text.lastIndexOf("\n", offset - 1), text.lastIndexOf("\r", offset - 1)) + 1
   const m = /^[ \t]*/.exec(text.slice(lineStart, offset))
   return m ? m[0] : ""
 }
@@ -40,7 +41,7 @@ export function codeActions(analysis: Analysis, diagnostics: Diagnostic[]): Code
         const spec = node ? tagByName.get(node.tag) : undefined
         if (!node || !spec?.endTag) break
         const at = node.range.end
-        const openAtLineStart = /(^|\n)[ \t]*$/.test(text.slice(0, node.openRange.start))
+        const openAtLineStart = /(^|[\n\r])[ \t]*$/.test(text.slice(0, node.openRange.start))
         const endTag = `{% ${spec.endTag} %}`
         // The file's own line break: \r\n, \n or \r, whichever comes first.
         const eol = /\r\n?|\n/.exec(text)?.[0] ?? "\n"
