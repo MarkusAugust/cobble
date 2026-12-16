@@ -194,6 +194,11 @@ describe("kotlin parser regressions", () => {
     expect(parse(text).topLevelFunctions).toEqual([])
   })
 
+  test("a template over several lines in a raw string may hold another raw string", () => {
+    const text = 'class A {\n    val r = """${\n"""}"""\n}"""\n    val b = 1\n}'
+    expect(fieldsOf(text)).toEqual(["r:String", "b:Int"])
+  })
+
   test("context receivers and lines that go on after an operator", () => {
     const text = [
       "class A {",
