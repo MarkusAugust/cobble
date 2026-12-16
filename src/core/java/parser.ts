@@ -33,9 +33,16 @@ export interface JavaMethod {
   params: JavaParam[]
   annotations: JavaAnnotation[]
   modifiers: string[]
-  /** Body text between the braces (empty for abstract methods). */
+  /**
+   * Body text between the braces (empty for abstract methods). A Kotlin expression body reads
+   * as `return <expression>`.
+   */
   body: string
-  /** Offset of the body in the file (position right after `{`). */
+  /**
+   * Offset of the body in the file (position right after `{`), so that `bodyOffset + i` is the
+   * file offset of `body[i]`; -1 without a body. For a Kotlin expression body this holds for
+   * the expression, and `bodyOffset` lies before it by the length of `return `.
+   */
   bodyOffset: number
   nameOffset: number
 }

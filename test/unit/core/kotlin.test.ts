@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { readdirSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { type JavaFile, JavaModel, parseJava, parseKotlin } from "../../../src/core"
+import { tokenizeKotlin } from "../../../src/core/java/kotlin-tokens"
 
 function loadAll(dir: string, out: JavaFile[] = []): JavaFile[] {
   for (const entry of readdirSync(dir)) {
@@ -125,5 +126,187 @@ describe("javalin and plain pebble", () => {
     expect(m.attributesForView("emails/welcome").map((a) => `${a.name}:${a.type.raw}`)).toEqual([
       "customer:Customer",
     ])
+  })
+})
+
+describe("kotlin parser regressions", () => {
+  const parse = (text: string) => parseKotlin(text, "/X.kt")
+  const fieldsOf = (text: string, cls = 0) =>
+    parse(text).classes[cls]?.fields.map((f) => `${f.name}:${f.type.raw}`)
+
+  test("a string template with quotes or braces doesn't hide the members after it", () => {
+    const text = [
+      "class Shop {",
+      '    val greeting = "Hi ${user["name"]}, you have ${if (n > 1) "}" else "{"} items"',
+      "    val count: Int = 1",
+      '    fun title(): String = "${"\\""}"',
+      "    val total: Double = 0.0",
+      "}",
+    ].join("\n")
+    expect(fieldsOf(text)).toEqual(["greeting:String", "count:Int", "total:Double"])
+    expect(parse(text).classes[0].methods.map((m) => `${m.name}:${m.returnType.name}`)).toEqual([
+      "title:String",
+    ])
+  })
+
+  test("a nested block comment doesn't end at its first */", () => {
+    const text = "class A {\n    /* outer /* inner */ val hidden = 1 */\n    val shown = 2\n}"
+    expect(fieldsOf(text)).toEqual(["shown:Int"])
+  })
+
+  test("a raw string with braces and quotes is one value", () => {
+    const text =
+      'class A {\n    val sql = """\n        { "a": "}" }\n    """\n    val after = true\n}'
+    expect(fieldsOf(text)).toEqual(["sql:String", "after:Boolean"])
+  })
+
+  test("an expression body keeps offsets into the file", () => {
+    const text =
+      'class C {\n    fun item(id: Long) = ModelAndView("shop/item", mapOf("product" to id))\n}'
+    const m = parse(text).classes[0].methods[0]
+    const index = m.body.indexOf("ModelAndView")
+    expect(text.slice(m.bodyOffset + index, m.bodyOffset + index + 12)).toBe("ModelAndView")
+  })
+
+  test("a class delegating to an object keeps its body", () => {
+    const text = "class A : Filter by delegate {\n    val inside = 1\n}"
+    expect(parse(text).classes[0].interfaces.map((t) => t.name)).toEqual(["Filter"])
+    expect(fieldsOf(text)).toEqual(["inside:Int"])
+  })
+
+  test("properties: delegates, accessors on the next line, and multi-line initializers", () => {
+    const text = [
+      "class A {",
+      "    val lazyValue: String by lazy {",
+      '        "x"',
+      "    }",
+      "    var counter = 0",
+      "        private set",
+      "    val total = items",
+      "        .map { it.price }",
+      "        .sum()",
+      "    val String.extension: Int get() = length",
+      "    lateinit var late: Item",
+      "}",
+    ].join("\n")
+    expect(fieldsOf(text)).toEqual(["lazyValue:String", "counter:Int", "total:Object", "late:Item"])
+    expect(parse(text).classes[0].fields[2].initializer).toBe(
+      "items\n        .map { it.price }\n        .sum()",
+    )
+  })
+
+  test("supertypes: the one called with a constructor is the superclass", () => {
+    const cls = parse("class A : Runnable, Base(1), Comparable<A> {}").classes[0]
+    expect(cls.superclass?.name).toBe("Base")
+    expect(cls.interfaces.map((t) => t.raw)).toEqual(["Runnable", "Comparable<A>"])
+  })
+
+  test("companion objects, enums with entry bodies, and nested classes", () => {
+    const text = [
+      "enum class Color(val rgb: Int) {",
+      '    RED(1) { override fun label() = "}" },',
+      "    GREEN(2);",
+      "    fun hex(): String = rgb.toString(16)",
+      "    companion object {",
+      "        fun parse(s: String): Color = RED",
+      "    }",
+      "}",
+    ].join("\n")
+    const file = parse(text)
+    expect(file.classes.map((c) => `${c.fqn}:${c.kind}`)).toEqual([
+      "Color:enum",
+      "Color.Companion:class",
+    ])
+    expect(file.classes[0].fields.map((f) => f.name)).toEqual(["rgb"])
+    expect(file.classes[0].methods.map((m) => m.name)).toEqual(["hex"])
+    expect(file.classes[1].methods.map((m) => m.name)).toEqual(["parse"])
+  })
+
+  test("types: nullable, arrays, projections and function types", () => {
+    const text =
+      "class A(val a: Map<String, List<Int?>>?, val b: Array<String>, val c: List<out Item>, val d: (Int) -> Unit, val e: List<*>)"
+    expect(fieldsOf(text)).toEqual([
+      "a:Map<String, List<Int>>",
+      "b:String[]",
+      "c:List<out Item>",
+      "d:(Int) -> Unit",
+      "e:List<*>",
+    ])
+    expect(parse(text).classes[0].fields[3].type.name).toBe("Function")
+  })
+
+  test("annotations with use-site targets, lists and arrays", () => {
+    const text = [
+      '@[Controller RequestMapping("/a")]',
+      'class A(@field:JsonProperty("x") val x: Int) {',
+      '    @GetMapping(value = ["/shop", "/s"])',
+      '    fun shop(): String = "shop/index"',
+      "}",
+    ].join("\n")
+    const cls = parse(text).classes[0]
+    expect(cls.annotations.map((a) => `${a.name}=${a.value}`)).toEqual([
+      "Controller=undefined",
+      "RequestMapping=/a",
+    ])
+    expect(cls.fields[0].annotations.map((a) => `${a.name}=${a.value}`)).toEqual(["JsonProperty=x"])
+    expect(cls.methods[0].annotations.map((a) => `${a.name}=${a.value}`)).toEqual([
+      "GetMapping=/shop",
+    ])
+  })
+
+  test("functions: backtick names, generic receivers and vararg", () => {
+    const file = parse(
+      'fun <T> List<T>.second(): T = this[1]\nfun `a test`(vararg ids: Long) {}\nfun String?.orEmpty() = this ?: ""',
+    )
+    const fns = file.topLevelFunctions ?? []
+    expect(fns.map((f) => f.name)).toEqual(["second", "a test", "orEmpty"])
+    expect(fns.map((f) => f.annotations.find((a) => a.name === "Receiver")?.value)).toEqual([
+      "List<T>",
+      undefined,
+      "String?",
+    ])
+    expect(fns[1].params[0].type.raw).toBe("Long[]")
+  })
+})
+
+describe("kotlin tokenizer", () => {
+  const values = (text: string) => tokenizeKotlin(text).map((t) => t.value)
+
+  test("a string with templates is one token", () => {
+    expect(values('a = "x ${b["c"]} ${ {1}() } $d" + e')).toEqual([
+      "a",
+      "=",
+      '"x ${b["c"]} ${ {1}() } $d"',
+      "+",
+      "e",
+    ])
+  })
+
+  test("raw strings end at the last of their closing quotes", () => {
+    expect(values('"""a "" ${"\\"\\"\\""} b"""" x')).toEqual(['"""a "" ${"\\"\\"\\""} b""""', "x"])
+  })
+
+  test("an unclosed line string or template ends at its line", () => {
+    expect(values('a = "open\nb')).toEqual(["a", "=", '"open', "b"])
+    expect(values('a = "${open\nb')).toEqual(["a", "=", '"${open', "b"])
+  })
+
+  test("block comments nest, and a line break inside one counts", () => {
+    const tokens = tokenizeKotlin("a /* x /* y */\n */ b c")
+    expect(tokens.map((t) => [t.value, t.nl])).toEqual([
+      ["a", true],
+      ["b", true],
+      ["c", false],
+    ])
+  })
+
+  test("backtick names, chars and code points outside the BMP", () => {
+    expect(values("`a b` '\\'' '\"' 😀 ->")).toEqual(["`a b`", "'\\''", "'\"'", "😀", "->"])
+  })
+
+  test("templates nested past the limit read as text, without overflowing the stack", () => {
+    const depth = 50_000
+    const text = `${'"${'.repeat(depth)}x${'}"'.repeat(depth)} after`
+    expect(tokenizeKotlin(text).at(-1)?.value).toBe("after")
   })
 })
