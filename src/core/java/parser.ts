@@ -632,9 +632,14 @@ class DeclarationParser {
     this.limit = to
     const { annotations } = this.readHead()
     let type = this.readType()
-    if (type && this.isPunct("...")) {
-      this.i++
-      type = arrayOf(type)
+    if (type) {
+      // Varargs, possibly annotated: `String @NonNull ... names`.
+      const before = this.i
+      this.skipAnnotations()
+      if (this.isPunct("...")) {
+        this.i++
+        type = arrayOf(type)
+      } else this.i = before
     }
     const name = this.isIdent() ? (this.peek() as JavaToken).value : undefined
     if (!type || name === undefined) {
@@ -777,8 +782,24 @@ class DeclarationParser {
             // The created type may hold commas: `new HashMap<String, List<String>>()`.
             this.i++
             this.readType()
-          } else if (t.kind === "punct" && t.value === "." && this.isPunct("<", 1)) {
-            // Explicit type arguments of a call: `Collections.<String, Integer>emptyMap()`.
+          } else if (t.kind === "ident" && t.value === "instanceof") {
+            // A pattern's type may hold commas: `o instanceof Pair<A, B> p`.
+            this.i++
+            this.readType()
+          } else if (
+            t.kind === "punct" &&
+            (t.value === "." || t.value === "::") &&
+            this.isPunct("<", 1)
+          ) {
+            // Explicit type arguments of a call or method reference: `Map.<K, V>of()`,
+            // `Arrays::<A, B>asList`.
+            this.i = this.afterAngle(this.i + 1)
+          } else if (
+            t.kind === "ident" &&
+            this.isPunct("<", 1) &&
+            this.isReferenceType(this.i + 1)
+          ) {
+            // A generic type in a method reference: `HashMap<String, int[]>::new`.
             this.i = this.afterAngle(this.i + 1)
           } else {
             this.i =
@@ -803,6 +824,13 @@ class DeclarationParser {
       else break
     }
     if (this.isPunct(";")) this.i++
+  }
+
+  /** True when the `<` at `open` closes and the type is followed by `::`. */
+  private isReferenceType(open: number): boolean {
+    const after = this.afterAngle(open)
+    const t = this.tokens[after]
+    return after > open + 1 && t?.kind === "punct" && t.value === "::"
   }
 
   /** A top-level `,` that starts another declarator: `, name =`, `, name,`, `, name;`. */
