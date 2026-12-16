@@ -103,15 +103,11 @@ describe("completions", () => {
     const c = cursor("{% if a %}{% for x in y %}{% §")
     const items = completions(c.analysis, c.offset, spec)
     const sorted = [...items].sort((a, b) => (a.sortText ?? "").localeCompare(b.sortText ?? ""))
-    expect(
-      sorted
-        .slice(0, 2)
-        .map((i) => i.label)
-        .sort(),
-    ).toEqual(["else", "endfor"])
-    expect(items.find((i) => i.label === "endif")?.sortText).toMatch(/^1_/)
-    expect(items.find((i) => i.label === "elseif")?.sortText).toMatch(/^1_/)
-    expect(items.find((i) => i.label === "endblock")?.sortText).toMatch(/^3_/)
+    // The matching end tag first, then the tags that continue the block, as the README says.
+    expect(sorted.slice(0, 4).map((i) => i.label)).toEqual(["endfor", "else", "endif", "elseif"])
+    expect(items.find((i) => i.label === "endif")?.sortText).toMatch(/^1a_/)
+    expect(items.find((i) => i.label === "elseif")?.sortText).toMatch(/^1b_/)
+    expect(items.find((i) => i.label === "endblock")?.sortText).toMatch(/^3a_/)
   })
 
   test("endblock inserts the block name", () => {

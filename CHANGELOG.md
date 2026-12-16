@@ -35,6 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   again; it only does that when a file is added.
 - A failure while registering for settings changes or reading the workspace folders is logged
   instead of stopping the language server.
+- The matching end tag is the first tag suggestion inside an open block, ahead of `else` and
+  `elseif`, as the feature list promises.
+- Typing `{% verbatim %}` inserts `{% endverbatim %}`, like the other block tags. It was left
+  out before.
 - Java sources are read with a small tokenizer instead of regular expressions, so controllers,
   model attributes and bean properties are found in more code:
   - class annotations with array arguments, such as `@RequestMapping({"/a", "/b"})`, are kept,

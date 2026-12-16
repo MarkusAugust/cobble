@@ -129,9 +129,11 @@ function tagCompletions(
     const isEndLike = closes !== undefined
     let sortText = `2_${tag.name}`
     if (isEndLike) {
-      if (innermost && closes.includes(innermost)) sortText = `0_${tag.name}`
-      else if (open.some((o) => closes.includes(o))) sortText = `1_${tag.name}`
-      else sortText = `3_${tag.name}`
+      // The end tag itself before the tags that continue the block (`else`, `elseif`).
+      const sub = tag.name.startsWith("end") ? "a" : "b"
+      if (innermost && closes.includes(innermost)) sortText = `0${sub}_${tag.name}`
+      else if (open.some((o) => closes.includes(o))) sortText = `1${sub}_${tag.name}`
+      else sortText = `3${sub}_${tag.name}`
     }
     let insertText = tag.snippet ?? tag.name
     let isSnippet = tag.snippet !== undefined
