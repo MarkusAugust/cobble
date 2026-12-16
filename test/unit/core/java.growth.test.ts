@@ -82,6 +82,13 @@ describe("Java parse time growth", () => {
       inner: undefined,
     })
     expect(deepest("List<String>[]")).toEqual({ name: "Array", raw: "List[]", inner: "List" })
+    expect(deepest("String @A []")).toEqual({ name: "Array", raw: "String[]", inner: "String" })
+    expect(deepest("List<@A(1) String>")).toEqual({ name: "List", raw: "List", inner: undefined })
+    expect(deepest("@A(x = 1) List<String>")).toEqual({
+      name: "List",
+      raw: "List",
+      inner: undefined,
+    })
     // Never closed: the skip stops at the `;` or `=`, and the next member is still read.
     for (const end of [";", " = null;"]) {
       const text = `class D {\n  private ${"List<".repeat(101)}String${end}\n  int after;\n}`
