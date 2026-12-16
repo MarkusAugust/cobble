@@ -48,6 +48,47 @@ describe("Java parse time growth", () => {
     expect(file.classes.length).toBeGreaterThan(0)
   })
 
+  test("a type exactly at the depth limit is read by its name, whatever its form", () => {
+    // The argument at level 100 is the first one past the limit.
+    const at = (inner: string) => `${"List<".repeat(100)}${inner}${">".repeat(100)}`
+    const deepest = (inner: string) => {
+      const file = parseJava(`class D {\n  private ${at(inner)} f;\n  int after;\n}`, "/D.java")
+      const fields = file.classes[0].fields
+      expect(fields.map((f) => f.name)).toEqual(["f", "after"])
+      let type = fields[0].type
+      for (let i = 0; i < 100; i++) type = type.args[0]
+      return { name: type.name, raw: type.raw, inner: type.args[0]?.name }
+    }
+    expect(deepest("String")).toEqual({ name: "String", raw: "String", inner: undefined })
+    expect(deepest("@Nonnull List<String>")).toEqual({
+      name: "List",
+      raw: "List",
+      inner: undefined,
+    })
+    expect(deepest("? extends List<String>")).toEqual({
+      name: "List",
+      raw: "List",
+      inner: undefined,
+    })
+    expect(deepest("? super Foo")).toEqual({ name: "Foo", raw: "Foo", inner: undefined })
+    expect(deepest("java.util.List<String>")).toEqual({
+      name: "List",
+      raw: "java.util.List",
+      inner: undefined,
+    })
+    expect(deepest("Map<List<String>, Integer>")).toEqual({
+      name: "Map",
+      raw: "Map",
+      inner: undefined,
+    })
+    expect(deepest("List<String>[]")).toEqual({ name: "Array", raw: "List[]", inner: "List" })
+    // Never closed: the skip stops at the `;` or `=`, and the next member is still read.
+    for (const end of [";", " = null;"]) {
+      const text = `class D {\n  private ${"List<".repeat(101)}String${end}\n  int after;\n}`
+      expect(parseJava(text, "/D.java").classes[0].fields.map((f) => f.name)).toContain("after")
+    }
+  })
+
   test("type arguments nested past the depth limit don't break the declaration", () => {
     for (const depth of [500, 20_000]) {
       const type = `${"List<".repeat(depth)}String${">".repeat(depth)}`
