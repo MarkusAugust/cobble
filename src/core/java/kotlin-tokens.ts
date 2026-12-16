@@ -138,6 +138,12 @@ class Scanner {
         braces++
         i++
       } else if (ch === "}") {
+        if (braces === 0 && brackets > 0 && firstBreak !== -1) {
+          // A `}` while a `(` or `[` is open, lines later: the template was never closed and
+          // this `}` belongs to the code around the string, as while `"${f(` is being typed.
+          this.strictLines = true
+          return { end: firstBreak, closed: false }
+        }
         i++
         if (braces-- === 0) return { end: i, closed: true }
       } else {

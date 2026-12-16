@@ -22,6 +22,8 @@ const SHAPES: Record<string, (n: number) => string> = {
   "unclosed line templates": (n) => `class A {\n${'  val a = "${x\n'.repeat(n)}}`,
   "unclosed templates in one line": (n) => `val a = ${'"${'.repeat(n)}`,
   "unclosed templates over lines": (n) => `class A {\n${'  val a = "${f(\n'.repeat(n)}}`,
+  "open calls in templates before a brace": (n) =>
+    `class A {\n${'  val a = "${f(\n'.repeat(n)}}\n}`,
   "nested templates": (n) => `val a = ${'"${'.repeat(n)}x${'}"'.repeat(n)}`,
   "unclosed raw string": (n) => `val a = """${"${x} {\n".repeat(n)}`,
   "nested block comments": (n) => `${"/* ".repeat(n)}${"*/ ".repeat(n)} class A`,
