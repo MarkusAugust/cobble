@@ -7,7 +7,8 @@ import type { JavaToken } from "./tokens"
  *
  * A string is one token, string templates included: `"a ${b["c"]} d"` is a single string even
  * though it holds quotes and braces. It never throws, and it takes time linear in the input:
- * - a line string ends at its line break when it isn't closed, and so does a `${…}` in it;
+ * - a line string ends at its line break when it isn't closed, and so does a `${…}` in it
+ *   unless a bracket in the template is still open at the break;
  * - a raw string `"""…"""` or a block comment that isn't closed runs to the end of the text;
  * - templates nest at most MAX_TEMPLATE_DEPTH deep; deeper, `${` is plain text.
  */
@@ -25,6 +26,12 @@ export const MAX_TEMPLATE_DEPTH = 100
 const isBreak = (ch: string | undefined) => ch === "\n" || ch === "\r"
 
 class Scanner {
+  /**
+   * Set once a template in a line string ran to the end of the text with brackets open. From
+   * then on such templates end at their line again, so a broken file stays linear.
+   */
+  private strictLines = false
+
   constructor(private readonly text: string) {}
 
   /** End of the whitespace and comments at `i`, and whether they hold a line break. */
@@ -104,18 +111,23 @@ class Scanner {
 
   /**
    * End of the code in a `${…}` that starts at `i`, just past its `}`. In a line string
-   * (`inLine`) it stops, unclosed, at a line break.
+   * (`inLine`) the code may go on over several lines while a bracket in it is open, as in
+   * `"${format(\n  a,\n)}"`; a line break with all brackets closed ends it, unclosed. So does
+   * the end of the text, and then the string ends at the template's first line break.
    */
   template(i: number, depth: number, inLine: boolean): { end: number; closed: boolean } {
     const text = this.text
     const n = text.length
     let braces = 0
+    let brackets = 0
+    let firstBreak = -1
     while (i < n) {
       const space = this.space(i)
       if (inLine && space.nl) {
         let k = i
         while (!isBreak(text[k])) k++
-        return { end: k, closed: false }
+        if (firstBreak === -1) firstBreak = k
+        if ((braces === 0 && brackets === 0) || this.strictLines) return { end: k, closed: false }
       }
       i = space.end
       if (i >= n) break
@@ -128,7 +140,15 @@ class Scanner {
       } else if (ch === "}") {
         i++
         if (braces-- === 0) return { end: i, closed: true }
-      } else i++
+      } else {
+        if (ch === "(" || ch === "[") brackets++
+        else if ((ch === ")" || ch === "]") && brackets > 0) brackets--
+        i++
+      }
+    }
+    if (inLine && firstBreak !== -1) {
+      this.strictLines = true
+      return { end: firstBreak, closed: false }
     }
     return { end: n, closed: false }
   }
