@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { readdirSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
-import { type JavaFile, JavaModel, parseJava, parseType } from "../../../src/core"
+import { type JavaFile, JavaModel, parseJava, parseKotlin, parseType } from "../../../src/core"
 import { matchBrackets, tokenizeJava } from "../../../src/core/java/tokens"
 
 const root = join(import.meta.dir, "..", "fixtures", "java")
@@ -412,6 +412,9 @@ describe("Spring model gaps found from the documentation", () => {
 })
 
 describe("Unicode names and line endings", () => {
+  const model2 = (m: JavaModel, view: string) =>
+    m.attributesForView(view).map((a) => `${a.name}:${a.type.raw}`)
+
   test("a name with a combining mark keeps it", () => {
     const text = "class Bruker {\n  String café;\n  int størrelse;\n  double \u{1D465};\n}"
     expect(parseJava(text, "/B.java").classes[0].fields.map((f) => f.name)).toEqual([
@@ -448,6 +451,14 @@ describe("Unicode names and line endings", () => {
     expect(tokenizeJava('a = "open\rb').map((t) => t.value)).toEqual(["a", "=", '"open', "b"])
   })
 
+  test("a Kotlin template over several lines doesn't end its string at the line break", () => {
+    const text =
+      'package a\n@Controller\nclass K {\n  @GetMapping("/k")\n  fun k(model: Model): String {\n    val label = "n: ${\n      listOf(1).size\n    }"\n    model["order"] = Order()\n    return "kview"\n  }\n}\nclass Order'
+    const model = new JavaModel([parseKotlin(text, "/K.kt")])
+    expect(model.viewNames()).toEqual(["kview"])
+    expect(model.attributesForView("kview").map((a) => a.name)).toEqual(["order"])
+  })
+
   test("a call to a non-ASCII getter takes the property's type", () => {
     const text =
       'package a;\n@Controller\nclass C {\n  @GetMapping("/x")\n  String x(Model model) {\n    Bruker b = new Bruker();\n    model.addAttribute("ærlig", b.getÆrlighet());\n    return "view";\n  }\n}\nclass Bruker {\n  public Boolean getÆrlighet() { return true; }\n}'
@@ -455,6 +466,115 @@ describe("Unicode names and line endings", () => {
     expect(model.attributesForView("view").map((a) => `${a.name}:${a.type.name}`)).toEqual([
       "ærlig:Boolean",
     ])
+  })
+
+  test("variables, constructors, maps and registrations with non-ASCII names are followed", () => {
+    const java = `package a;
+@Controller
+class C {
+  @GetMapping("/x")
+  String x(Model model) {
+    Bøker bøker = new Bøker();
+    model.addAttribute("hylle", bøker);
+    model.addAttribute("tittel", bøker.tittel);
+    Map<String, Object> kart = new HashMap<>();
+    kart.put("ørret", new Fisk());
+    String username = "u";
+    Integer name = 1;
+    model.addAttribute("navn", name);
+    return new ModelAndView("view", kart).getViewName();
+  }
+  @GetMapping("/y")
+  String y(Model model) {
+    model.addAttribute("ål", new Ål("x"));
+    return "view";
+  }
+}
+class Bøker { public String tittel; }
+class Fisk {}
+class Ål { Ål(String s) {} }
+class Utvidelse extends AbstractExtension {
+  public Map<String, Filter> getFilters() {
+    Map<String, Filter> filtre = new HashMap<>();
+    filtre.put("stor", new StørFilter());
+    return filtre;
+  }
+}
+class StørFilter implements Filter {}
+`
+    const model = new JavaModel([parseJava(java, "/C.java")])
+    const attrs = model.attributesForView("view").map((a) => `${a.name}:${a.type.raw}`)
+    expect(attrs).toEqual(
+      expect.arrayContaining(["hylle:Bøker", "tittel:String", "navn:Integer", "ål:Ål"]),
+    )
+    expect(model.extensions.map((e) => `${e.name}:${e.className}`)).toContain("stor:StørFilter")
+    // Each pattern that reads a name, with a name that starts outside ASCII, plus a map whose
+    // name ends another one (`ekart` before `kart`), which only a real name boundary tells apart.
+    const paths = new JavaModel([
+      parseJava(
+        `package a;
+@Controller
+class D {
+  @GetMapping("/a")
+  ModelAndView a() {
+    Bøker bøker = new Bøker();
+    Map<String, Object> ønsker = new HashMap<>();
+    ønsker.put("størrelse", bøker.størrelse);
+    ønsker.put("ærlig", bøker.getÆrlighet());
+    return new ModelAndView("paths/a", ønsker);
+  }
+  @GetMapping("/b")
+  ModelAndView b() {
+    Map<String, Object> ekart = Map.of("feil", 1);
+    Map<String, Object> kart = new HashMap<>();
+    kart.put("riktig", "x");
+    return new ModelAndView("paths/b", kart);
+  }
+}
+@Data
+class Bøker { public Integer størrelse; private Boolean ærlighet; }
+`,
+        "/D.java",
+      ),
+    ])
+    expect(model2(paths, "paths/a")).toEqual(["størrelse:Integer", "ærlig:Boolean"])
+    expect(model2(paths, "paths/b")).toEqual(["riktig:String"])
+    // Maps followed only through their variable: an initializer, and a Javalin render.
+    const viaVariable = new JavaModel([
+      parseJava(
+        `package a;
+class App {
+  void routes(Javalin app) {
+    app.get("/j", ctx -> {
+      Map<String, Object> ønsker = new HashMap<>();
+      ønsker.put("antall", 1);
+      ctx.render("javalin.peb", ønsker);
+    });
+  }
+}
+@Controller
+class E {
+  @GetMapping("/c")
+  ModelAndView c() {
+    Map<String, Object> ønske = Map.of("tall", 2);
+    return new ModelAndView("paths/c", ønske);
+  }
+}
+`,
+        "/App.java",
+      ),
+    ])
+    expect(model2(viaVariable, "javalin.peb")).toEqual(["antall:Integer"])
+    expect(model2(viaVariable, "paths/c")).toEqual(["tall:Integer"])
+    const kotlin = parseKotlin(
+      'package a\n@Controller\nclass K {\n  @GetMapping("/k")\n  fun k(model: Model): String {\n    model["øl"] = Øl(1)\n    return "kview"\n  }\n}',
+      "/K.kt",
+    )
+    // Øl is declared in Java: the Kotlin parser on master doesn't read non-ASCII class names yet.
+    const øl = parseJava("package a;\npublic class Øl { public Øl(int n) {} }", "/Øl.java")
+    expect(
+      new JavaModel([kotlin, øl]).attributesForView("kview").map((a) => `${a.name}:${a.type.raw}`),
+    ).toEqual(["øl:Øl"])
   })
 
   test("Spring's path attribute counts as the mapping's value", () => {
@@ -467,7 +587,7 @@ describe("Unicode names and line endings", () => {
 
   test("Kotlin's mutable collections have element types", () => {
     const model = new JavaModel([])
-    for (const name of ["MutableList", "MutableSet", "MutableCollection", "Sequence"]) {
+    for (const name of ["MutableList", "MutableSet", "MutableCollection"]) {
       expect(
         model.elementType({
           raw: `${name}<Order>`,
@@ -476,5 +596,12 @@ describe("Unicode names and line endings", () => {
         })?.name,
       ).toBe("Order")
     }
+    // Pebble's for loop can't iterate a Kotlin Sequence, which is not a java.lang.Iterable.
+    const sequence = {
+      raw: "Sequence<Order>",
+      name: "Sequence",
+      args: [{ raw: "Order", name: "Order", args: [] }],
+    }
+    expect(model.elementType(sequence)).toBeUndefined()
   })
 })

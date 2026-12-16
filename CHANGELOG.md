@@ -56,8 +56,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first `//`.
 - Spring's `path` attribute, as in `@RequestMapping(path = {"/a", "/b"})`, counts as the mapping's
   value.
-- Kotlin's `MutableList`, `MutableSet`, `MutableCollection`, `MutableIterable` and `Sequence` give
-  the element type in a `for` loop, like `List` does.
+- Kotlin's `MutableList`, `MutableSet`, `MutableCollection` and `MutableIterable` give the element
+  type in a `for` loop, like `List` does.
 - Java sources are read with a small tokenizer instead of regular expressions, so controllers,
   model attributes and bean properties are found in more code:
   - class annotations with array arguments, such as `@RequestMapping({"/a", "/b"})`, are kept,
