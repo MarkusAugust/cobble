@@ -42,8 +42,11 @@ export function codeActions(analysis: Analysis, diagnostics: Diagnostic[]): Code
         const at = node.range.end
         const openAtLineStart = /(^|\n)[ \t]*$/.test(text.slice(0, node.openRange.start))
         const endTag = `{% ${spec.endTag} %}`
+        // The file's own line break: \r\n, \n or \r, whichever comes first.
+        const eol = /\r\n?|\n/.exec(text)?.[0] ?? "\n"
+        const atLineStart = at === 0 || text[at - 1] === "\n" || text[at - 1] === "\r"
         const newText = openAtLineStart
-          ? `${text[at - 1] === "\n" ? "" : "\n"}${indentOf(text, node.openRange.start)}${endTag}\n`
+          ? `${atLineStart ? "" : eol}${indentOf(text, node.openRange.start)}${endTag}${eol}`
           : endTag
         actions.push({
           kind: "edit",

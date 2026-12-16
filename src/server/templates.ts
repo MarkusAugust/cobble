@@ -16,8 +16,12 @@ import type { NodeTemplateFileSystem } from "./fs"
  * (open editors take precedence) and builds the relationship graph.
  */
 export class TemplateIndex {
-  private readonly diskCache = new Map<string, Analysis>()
-  private readonly docCache = new Map<string, { version: number; analysis: Analysis }>()
+  /** Analyses with the custom tags they were parsed with, since those change the parse. */
+  private readonly diskCache = new Map<string, { tags: string; analysis: Analysis }>()
+  private readonly docCache = new Map<
+    string,
+    { version: number; tags: string; analysis: Analysis }
+  >()
   private listing: { key: string; files: Promise<string[]> } | undefined
 
   constructor(
@@ -58,22 +62,23 @@ export class TemplateIndex {
 
   /** Analysis of a template file, from the open editor when available, otherwise from disk. */
   async analysisOf(filePath: string, customTags: string[] = []): Promise<Analysis | null> {
+    const tags = JSON.stringify(customTags)
     const open = this.documents
       .all()
       .find((d) => d.uri.startsWith("file:") && fileURLToPath(d.uri) === filePath)
     if (open) {
       const cached = this.docCache.get(open.uri)
-      if (cached && cached.version === open.version) return cached.analysis
+      if (cached && cached.version === open.version && cached.tags === tags) return cached.analysis
       const analysis = analyze(open.getText(), { customTags })
-      this.docCache.set(open.uri, { version: open.version, analysis })
+      this.docCache.set(open.uri, { version: open.version, tags, analysis })
       return analysis
     }
     const cached = this.diskCache.get(filePath)
-    if (cached) return cached
+    if (cached?.tags === tags) return cached.analysis
     const text = await this.fs.readText(filePath)
     if (text === null) return null
     const analysis = analyze(text, { customTags })
-    this.diskCache.set(filePath, analysis)
+    this.diskCache.set(filePath, { tags, analysis })
     return analysis
   }
 

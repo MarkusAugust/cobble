@@ -8,6 +8,7 @@ import {
   linkedEditingRanges,
   TemplateGraph,
 } from "../../../src/core"
+import { fc } from "../property"
 import { cursor, spec } from "./helpers"
 
 describe("auto close", () => {
@@ -59,6 +60,26 @@ describe("code actions", () => {
     expect(result).toBe("<div>\n  {% if x %}\n    hi\n  {% endif %}\n")
     const inline = actionsFor("x {% for i in x %}{{ i }}")
     expect(inline[0].kind === "edit" && inline[0].edits[0].newText).toBe("{% endfor %}")
+  })
+  test("a missing end tag is inserted with the file's own line breaks", () => {
+    const apply = (text: string) => {
+      const [action] = actionsFor(text)
+      if (action?.kind !== "edit") throw new Error("no edit")
+      const edit = action.edits[0]
+      return text.slice(0, edit.start) + edit.newText + text.slice(edit.end)
+    }
+    expect(apply("<div>\r\n  {% if x %}\r\n    hi\r\n")).toBe(
+      "<div>\r\n  {% if x %}\r\n    hi\r\n  {% endif %}\r\n",
+    )
+    expect(apply("{% if x %}\r\n  hi")).toBe("{% if x %}\r\n  hi\r\n{% endif %}\r\n")
+    // Random lines of a CRLF file: the fix adds no bare \n.
+    const line = fc.constantFrom("hi", "  {{ x }}", "<p>", "  ", "{# c #}")
+    fc.assert(
+      fc.property(fc.array(line, { maxLength: 4 }), fc.boolean(), (lines, trailing) => {
+        const text = `{% if a %}\r\n${lines.join("\r\n")}${trailing ? "\r\n" : ""}`
+        expect(apply(text).replace(/\r\n/g, "")).not.toContain("\n")
+      }),
+    )
   })
   test("fixes endblock names, offers to create templates and declare custom entries", () => {
     const rename = actionsFor("{% block a %}{% endblock b %}")
