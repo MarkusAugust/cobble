@@ -53,8 +53,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - go to definition on a template attribute from an expression function, such as
     `fun item() = ModelAndView("shop/item", mapOf("product" to p))`, lands on the code instead
     of 7 characters past it;
-  - a class delegating to an object (`: Filter by delegate`) keeps its body, and properties with
-    `by lazy`, accessors on their own line or initializers over several lines are read;
+  - a property declared as `val name: String by lazy { … }` gets the type `String` instead of
+    `String by lazy`, and an initializer over several lines is read whole instead of up to the
+    first line break;
   - companion objects, enum entries with bodies, backtick names, generic extension receivers,
     `vararg`, nullable and function types, projections, `@field:` and `@[…]` annotations, and
     `value = [...]` arguments are read correctly.
