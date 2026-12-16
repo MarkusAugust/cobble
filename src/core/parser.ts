@@ -1,6 +1,6 @@
 import type * as ast from "./ast"
 import type { Diagnostic } from "./diagnostics-codes"
-import { lex, type Token } from "./lexer"
+import { lex, MAX_NESTING_DEPTH, NESTING_MESSAGE, type Token } from "./lexer"
 import { binaryOperators, closesTag, tagByName } from "./spec"
 
 export interface ParseResult {
@@ -18,6 +18,7 @@ class ParseError extends Error {
   constructor(
     message: string,
     readonly token: Token,
+    readonly code: "E006" | "E008" = "E006",
   ) {
     super(message)
   }
@@ -50,6 +51,8 @@ interface BodyResult {
 /** Recursive-descent parser over lexer tokens. Never throws on user input. */
 class Parser {
   private i = 0
+  /** Expression nesting so far; see `enter`. */
+  private depth = 0
   readonly diagnostics: Diagnostic[]
   private readonly customTags: Set<string>
 
@@ -98,6 +101,16 @@ class Parser {
 
   private fail(message: string, token: Token = this.current): never {
     throw new ParseError(message, token)
+  }
+
+  /**
+   * Counts one more level of expression nesting. Past the limit it fails with E008, before the
+   * parser (or a feature walking the AST later) can overflow the stack. Callers undo it with
+   * `this.depth -= n` in a `finally`.
+   */
+  private enter() {
+    if (++this.depth > MAX_NESTING_DEPTH)
+      throw new ParseError(NESTING_MESSAGE, this.current, "E008")
   }
 
   private expectName(what: string): ast.Identifier {
@@ -167,6 +180,11 @@ class Parser {
             }
             break
           }
+          if (openStack.length >= MAX_NESTING_DEPTH && tagByName.get(name)?.block) {
+            this.error("E008", NESTING_MESSAGE, tokenRange(nameToken))
+            nodes.push(this.parseUnknownStatement(false))
+            break
+          }
           nodes.push(this.parseStatement(openStack))
           break
         }
@@ -194,13 +212,19 @@ class Parser {
     return { type: "Print", range: range(open.start, end), expr }
   }
 
-  /** Reports a ParseError as E006 and returns an Error expression covering the bad token. */
+  /**
+   * Reports a ParseError and returns an Error expression covering the bad token. At the end of
+   * the text that is an empty range, so it never reaches past the text or its enclosing node.
+   */
   private recover(e: unknown, expr: ast.Expr | null): ast.Expr {
     if (!(e instanceof ParseError)) throw e
-    const r = this.isCloseOrEof(e.token)
-      ? range(e.token.start, e.token.start + 1)
-      : tokenRange(e.token)
-    this.error("E006", e.message, r)
+    const r =
+      e.token.kind === "eof"
+        ? range(e.token.start, e.token.start)
+        : this.isCloseOrEof(e.token)
+          ? range(e.token.start, e.token.start + 1)
+          : tokenRange(e.token)
+    this.error(e.code, e.message, r)
     return expr ?? { type: "Error", range: r }
   }
 
@@ -782,121 +806,157 @@ class Parser {
   // ----- expressions -----
 
   parseExpression(): ast.Expr {
-    const condition = this.parseBinary(0)
-    if (!this.is("punctuation", "?")) return condition
-    this.advance()
-    const then = this.parseExpression()
-    this.expectPunctuation(":")
-    const otherwise = this.parseExpression()
-    return {
-      type: "Ternary",
-      range: span(condition.range, otherwise.range),
-      condition,
-      then,
-      else: otherwise,
+    this.enter()
+    try {
+      const condition = this.parseBinary(0)
+      if (!this.is("punctuation", "?")) return condition
+      this.advance()
+      const then = this.parseExpression()
+      this.expectPunctuation(":")
+      const otherwise = this.parseExpression()
+      return {
+        type: "Ternary",
+        range: span(condition.range, otherwise.range),
+        condition,
+        then,
+        else: otherwise,
+      }
+    } finally {
+      this.depth--
     }
   }
 
+  /** Loops over a chain like `a ~ b ~ c`, but each step nests the AST one level deeper. */
   private parseBinary(minPrecedence: number): ast.Expr {
     let left = this.parseUnary()
-    for (;;) {
-      const t = this.current
-      if (t.kind !== "operator") break
-      const op = BINARY.get(t.value)
-      if (!op || op.precedence < minPrecedence) break
-      this.advance()
-      if (op.type === "filter") {
-        const name = this.expectName("a filter name")
-        const parsed = this.is("punctuation", "(") ? this.parseArguments() : undefined
-        left = {
-          type: "Filter",
-          range: range(left.range.start, parsed ? parsed.range.end : name.range.end),
-          expr: left,
-          name,
-          args: parsed?.args ?? [],
-          argsRange: parsed?.range,
+    let levels = 0
+    try {
+      for (;;) {
+        const t = this.current
+        if (t.kind !== "operator") break
+        const op = BINARY.get(t.value)
+        if (!op || op.precedence < minPrecedence) break
+        levels++
+        this.enter()
+        this.advance()
+        if (op.type === "filter") {
+          const name = this.expectName("a filter name")
+          const parsed = this.is("punctuation", "(") ? this.parseArguments() : undefined
+          left = {
+            type: "Filter",
+            range: range(left.range.start, parsed ? parsed.range.end : name.range.end),
+            expr: left,
+            name,
+            args: parsed?.args ?? [],
+            argsRange: parsed?.range,
+          }
+          continue
         }
-        continue
-      }
-      if (op.type === "test") {
-        const name = this.expectName("a test name")
-        const parsed = this.is("punctuation", "(") ? this.parseArguments() : undefined
-        left = {
-          type: "Test",
-          range: range(left.range.start, parsed ? parsed.range.end : name.range.end),
-          expr: left,
-          name,
-          negated: op.name === "is not",
-          args: parsed?.args ?? [],
-          argsRange: parsed?.range,
+        if (op.type === "test") {
+          const name = this.expectName("a test name")
+          const parsed = this.is("punctuation", "(") ? this.parseArguments() : undefined
+          left = {
+            type: "Test",
+            range: range(left.range.start, parsed ? parsed.range.end : name.range.end),
+            expr: left,
+            name,
+            negated: op.name === "is not",
+            args: parsed?.args ?? [],
+            argsRange: parsed?.range,
+          }
+          continue
         }
-        continue
+        const right = this.parseBinary(op.precedence + 1)
+        left = {
+          type: "Binary",
+          range: span(left.range, right.range),
+          operator: op.name,
+          left,
+          right,
+        }
       }
-      const right = this.parseBinary(op.precedence + 1)
-      left = {
-        type: "Binary",
-        range: span(left.range, right.range),
-        operator: op.name,
-        left,
-        right,
-      }
+      return left
+    } finally {
+      this.depth -= levels
     }
-    return left
   }
 
   private parseUnary(): ast.Expr {
     const t = this.current
     if (t.kind === "operator" && UNARY.has(t.value)) {
-      this.advance()
-      const operand = this.parseUnary()
-      return { type: "Unary", range: range(t.start, operand.range.end), operator: t.value, operand }
+      this.enter()
+      try {
+        this.advance()
+        const operand = this.parseUnary()
+        return {
+          type: "Unary",
+          range: range(t.start, operand.range.end),
+          operator: t.value,
+          operand,
+        }
+      } finally {
+        this.depth--
+      }
     }
     return this.parsePostfix(this.parsePrimary())
   }
 
+  /** Like `parseBinary`, each `.x`, `[i]` or `(…)` in the chain nests the AST one level deeper. */
   private parsePostfix(base: ast.Expr): ast.Expr {
     let expr = base
-    for (;;) {
-      if (this.is("punctuation", ".")) {
-        this.advance()
-        const property = this.expectName("a property name")
-        const member: ast.MemberExpr = {
-          type: "Member",
-          range: range(expr.range.start, property.range.end),
-          object: expr,
-          property,
-        }
-        if (this.is("punctuation", "(")) {
-          const parsed = this.parseArguments()
-          expr = {
-            type: "Call",
-            range: range(expr.range.start, parsed.range.end),
-            callee: member,
-            args: parsed.args,
-            argsRange: parsed.range,
+    let levels = 0
+    try {
+      for (;;) {
+        const call = this.is("punctuation", "(") && expr.type === "Variable"
+        if (!call && !this.is("punctuation", ".") && !this.is("punctuation", "[")) return expr
+        levels++
+        this.enter()
+        if (this.is("punctuation", ".")) {
+          this.advance()
+          const property = this.expectName("a property name")
+          const member: ast.MemberExpr = {
+            type: "Member",
+            range: range(expr.range.start, property.range.end),
+            object: expr,
+            property,
           }
-        } else expr = member
-        continue
-      }
-      if (this.is("punctuation", "[")) {
-        this.advance()
-        const index = this.parseExpression()
-        const close = this.expectPunctuation("]")
-        expr = { type: "Subscript", range: range(expr.range.start, close.end), object: expr, index }
-        continue
-      }
-      if (this.is("punctuation", "(") && expr.type === "Variable") {
+          if (this.is("punctuation", "(")) {
+            const parsed = this.parseArguments()
+            expr = {
+              type: "Call",
+              range: range(expr.range.start, parsed.range.end),
+              callee: member,
+              args: parsed.args,
+              argsRange: parsed.range,
+            }
+          } else expr = member
+          continue
+        }
+        if (this.is("punctuation", "[")) {
+          this.advance()
+          const index = this.parseExpression()
+          const close = this.expectPunctuation("]")
+          expr = {
+            type: "Subscript",
+            range: range(expr.range.start, close.end),
+            object: expr,
+            index,
+          }
+          continue
+        }
+        // Only reached for `call`, so `expr` is a Variable here.
+        const callee = expr as ast.VariableExpr
         const parsed = this.parseArguments()
         expr = {
           type: "Call",
           range: range(expr.range.start, parsed.range.end),
-          callee: expr,
+          callee,
           args: parsed.args,
           argsRange: parsed.range,
         }
-        continue
       }
-      return expr
+    } finally {
+      this.depth -= levels
     }
   }
 
@@ -987,6 +1047,7 @@ class Parser {
           [],
           {},
         )
+        sub.depth = this.depth
         let expr: ast.Expr
         try {
           expr =

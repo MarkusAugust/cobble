@@ -163,6 +163,54 @@ describe("lexer", () => {
     expect(r.tokens.at(-2)?.kind).toBe("printClose")
   })
 
+  test("a character outside the BMP is one unknown token, not two halves", () => {
+    const r = lex("{{ 😀 }}")
+    const unknown = r.tokens.filter((t) => t.kind === "unknown")
+    expect(unknown).toEqual([{ kind: "unknown", value: "😀", start: 3, end: 5 }])
+    expect(r.diagnostics).toHaveLength(1)
+    expect(r.diagnostics[0]).toMatchObject({ code: "E006", start: 3, end: 5 })
+    expect(r.diagnostics[0].message).toContain("'😀'")
+  })
+
+  test("an unterminated string ends at the close delimiter when a line break follows", () => {
+    const text = '<p>{{ "abc }}</p>\n{% block content %}x{% endblock %}'
+    const r = lex(text)
+    expect(r.tokens[2]).toMatchObject({ kind: "string", value: "abc ", unterminated: true })
+    expect(text.slice(r.tokens[2].start, r.tokens[2].end)).toBe('"abc ')
+    expect(r.tokens[3]).toMatchObject({ kind: "printClose", value: "}}" })
+    expect(r.tokens.filter((t) => t.kind === "name").map((t) => t.value)).toEqual([
+      "block",
+      "content",
+      "endblock",
+    ])
+    expect(r.diagnostics.map((d) => [d.code, d.start, d.end])).toEqual([["E001", 6, 7]])
+    const statement = lex('{% set x = "abc %}\r\n{{ y }}')
+    expect(statement.tokens[4]).toMatchObject({ kind: "string", value: "abc ", unterminated: true })
+    expect(statement.tokens[5]).toMatchObject({ kind: "executeClose", value: "%}" })
+    expect(statement.diagnostics.map((d) => d.code)).toEqual(["E001"])
+  })
+
+  test("the cut drops interpolations after the close delimiter", () => {
+    const r = lex('{{ "a #{ b } }} #{ c }\n')
+    expect(r.tokens[1]).toMatchObject({ kind: "string", value: "a #{ b } ", unterminated: true })
+    expect(r.tokens[1].parts?.map((p) => p.kind)).toEqual(["text", "expr", "text"])
+    expect(r.tokens[2]).toMatchObject({ kind: "printClose" })
+  })
+
+  test("a string may contain the close delimiter, or span lines without one", () => {
+    expect(lex('{{ "}}" }}').diagnostics).toEqual([])
+    expect(lex('{{ "}}" }}').tokens[1]).toMatchObject({ kind: "string", value: "}}" })
+    expect(lex('{% set x = "a %} b" %}').diagnostics).toEqual([])
+    expect(lex('{{ "a\nb" }}').tokens[1]).toMatchObject({ kind: "string", value: "a\nb" })
+    expect(lex('{{ "a\nb" }}').diagnostics).toEqual([])
+  })
+
+  test("interpolations nested too deeply are reported, not followed", () => {
+    const text = `{{ ${'"#{'.repeat(20000)}x${'}"'.repeat(20000)} }}`
+    const r = lex(text)
+    expect(r.diagnostics.map((d) => d.code)).toContain("E008")
+  })
+
   test("offsets are exact", () => {
     const text = 'x{{ "s" }}y'
     for (const t of lex(text).tokens) {

@@ -250,6 +250,35 @@ describe("statements", () => {
     expect(parse(text).diagnostics).toEqual([])
   })
 
+  test("an error at the end of the text stays inside the text", () => {
+    const r = parse("{{ a ~")
+    expect(r.diagnostics.map((d) => [d.code, d.start, d.end])).toEqual([
+      ["E001", 0, 2],
+      ["E006", 6, 6],
+    ])
+    const print = r.ast.body[0] as ast.PrintNode
+    expect(print.range).toEqual({ start: 0, end: 6 })
+    expect(print.expr).toEqual({
+      type: "Error",
+      range: { start: 6, end: 6 },
+    })
+  })
+
+  test("nesting deeper than the limit is reported instead of overflowing the stack", () => {
+    const deep = [
+      `{{ ${"(".repeat(20000)}x${")".repeat(20000)} }}`,
+      `{{ ${"not ".repeat(20000)}x }}`,
+      `{{ x${" ~ a".repeat(20000)} }}`,
+      `{{ x${".b".repeat(20000)} }}`,
+      `{{ x${" | upper".repeat(20000)} }}`,
+      `{{ ${"{{ ".repeat(20000)}`,
+      `${"{% if a %}".repeat(20000)}x${"{% endif %}".repeat(20000)}`,
+    ]
+    for (const text of deep) expect(codes(text)).toContain("E008")
+    const limit = `${"{% if a %}".repeat(500)}x${"{% endif %}".repeat(500)}`
+    expect(codes(limit)).toEqual([])
+  })
+
   test("html around pebble is plain text", () => {
     const r = parse("<div>{{ a }}</div>")
     expect(r.ast.body.map((n) => n.type)).toEqual(["Text", "Print", "Text"])

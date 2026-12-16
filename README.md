@@ -149,6 +149,7 @@ Example for a Spring Boot project with custom filters:
 | E005 | A block tag (`if`, `for`, `block`, …) is never closed. |
 | E006 | The expression or statement could not be parsed. |
 | E007 | An `embed` body may only contain `block` tags. |
+| E008 | Expressions, tags or string interpolations are nested more than 500 levels deep. |
 | W001 | Unknown filter. |
 | W002 | Unknown test. |
 | W003 | Unknown function (off by default). |

@@ -17,6 +17,7 @@ export type DiagnosticCode =
   | "E005" // unclosed block tag
   | "E006" // syntax error in expression/statement
   | "E007" // invalid content in embed body
+  | "E008" // nested too deeply
   | "W001" // unknown filter
   | "W002" // unknown test
   | "W003" // unknown function
@@ -32,6 +33,7 @@ export const diagnosticDocs: Record<DiagnosticCode, string> = {
   E005: "A block tag (`if`, `for`, `block`, …) is never closed.",
   E006: "The expression or statement could not be parsed.",
   E007: "An `embed` body may only contain `block` tags.",
+  E008: "Expressions, tags or string interpolations are nested more than 500 levels deep.",
   W001: "The filter is not built in. Declare custom filters in `pebble.customFilters`.",
   W002: "The test is not built in. Declare custom tests in `pebble.customTests`.",
   W003: "The function is not built in. Declare custom functions in `pebble.customFunctions`.",
