@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import {
   analyze,
+  type ast,
+  binaryOperators,
   buildSpec,
   completions,
   diagnostics,
@@ -8,6 +10,7 @@ import {
   foldingRanges,
   hover,
   locate,
+  type OperatorSpec,
   parse,
   semanticTokens,
 } from "../../../src/core"
@@ -37,91 +40,186 @@ describe("parser properties", () => {
     )
   })
 
-  test("an unterminated string ends at the close delimiter and leaves later tags alone", () => {
-    const content = fc.string({
-      unit: fc.constantFrom(...("abc xyz-+.,:;!?æøå😀".match(/./gu) ?? [])),
-      maxLength: 8,
-    })
-    const unterminated = fc.oneof(
-      content.map((c) => `{{ "${c} }}`),
-      content.map((c) => `<p>{{ '${c} }}</p>`),
-      content.map((c) => `{% set x = "${c} %}`),
-    )
-    const lineBreak = fc.constantFrom("\n", "\r\n", "\r")
+  test("binary operators group by the precedence table, left to right", () => {
+    const operators = binaryOperators.filter((o) => o.type === "binary")
     fc.assert(
-      fc.property(unterminated, lineBreak, validTemplate, (prefix, br, t) => {
-        const head = prefix + br
-        const alone = parse(t.src)
+      fc.property(
+        fc.array(fc.constantFrom(...operators), { minLength: 1, maxLength: 6 }),
+        (ops) => {
+          const text = `{{ v0${ops.map((o, i) => ` ${o.name} v${i + 1}`).join("")} }}`
+          // Shunting-yard over the same table: a different algorithm from the parser's.
+          const out = ["v0"]
+          const stack: OperatorSpec[] = []
+          const reduce = () => {
+            const op = stack.pop() as OperatorSpec
+            const right = out.pop()
+            const left = out.pop()
+            out.push(`(${left} ${op.name} ${right})`)
+          }
+          ops.forEach((o, i) => {
+            while (stack.length > 0 && (stack.at(-1) as OperatorSpec).precedence >= o.precedence)
+              reduce()
+            stack.push(o)
+            out.push(`v${i + 1}`)
+          })
+          while (stack.length > 0) reduce()
+          const show = (e: ast.Expr): string =>
+            e.type === "Binary"
+              ? `(${show(e.left)} ${e.operator} ${show(e.right)})`
+              : e.type === "Variable"
+                ? e.name
+                : `<${e.type}>`
+          const print = parse(text).ast.body[0] as ast.PrintNode
+          expect(show(print.expr as ast.Expr)).toBe(out[0])
+        },
+      ),
+    )
+  })
+})
+
+describe("unterminated strings", () => {
+  const content = fc.string({
+    unit: fc.constantFrom(...("abc xyz-+.,:;!?æøå😀".match(/./gu) ?? []), " #{ x } "),
+    maxLength: 8,
+  })
+  /** A tag whose string never closes; anything after `}}` belongs to the text that follows. */
+  const unterminated = fc.oneof(
+    content.map((c) => ({ src: `{{ "${c} }}`, quote: '"' })),
+    content.map((c) => ({ src: `{{ "${c} }} #{ $ }`, quote: '"' })),
+    content.map((c) => ({ src: `<p>{{- '${c} -}}</p>`, quote: "'" })),
+    content.map((c) => ({ src: `{% set x = "${c} %}`, quote: '"' })),
+  )
+  const separator = fc.constantFrom("", "\n", "\r\n", "\r", " ")
+
+  const shape = (nodes: ast.Node[], from: number) =>
+    nodes
+      .filter((n) => n.type !== "Text" && n.range.start >= from)
+      .map((n) => `${n.type} ${n.range.start - from}-${n.range.end - from}`)
+
+  test("a string that never closes ends at the close delimiter and leaves later tags alone", () => {
+    fc.assert(
+      fc.property(unterminated, separator, validTemplate, (prefix, sep, t) => {
+        fc.pre(!t.src.includes(prefix.quote))
+        const head = prefix.src + sep
         const after = parse(head + t.src)
         checkParse(head + t.src, after)
-        const shape = (
-          nodes: { type: string; range: { start: number; end: number } }[],
-          d: number,
-        ) =>
-          nodes
-            .filter((n) => n.type !== "Text" && n.range.start >= d)
-            .map((n) => `${n.type} ${n.range.start - d}-${n.range.end - d}`)
-        expect(shape(after.ast.body, head.length)).toEqual(shape(alone.ast.body, 0))
+        expect(shape(after.ast.body, head.length)).toEqual(shape(parse(t.src).ast.body, 0))
         expect(after.diagnostics.map((d) => d.code)).toEqual(["E001"])
+      }),
+    )
+  })
+
+  test("a string closed by a later quote stays in bounds", () => {
+    fc.assert(
+      fc.property(unterminated, separator, anyTemplate, (prefix, sep, rest) => {
+        const text = prefix.src + sep + rest
+        const result = parse(text)
+        // The text may well be valid: in `{{ " }}{% import "}}" %}` the string is ` }}{% import `.
+        checkParse(text, result)
       }),
     )
   })
 })
 
-/** Ways to nest one construct inside itself. `close` is repeated after the innermost `x`. */
+/** Ways to nest one construct inside itself: `open` before the innermost `x`, `close` after. */
 const NESTINGS = [
-  { open: "(", close: ")", wrap: (s: string) => `{{ ${s} }}` },
-  { open: "[", close: "]", wrap: (s: string) => `{{ ${s} }}` },
-  { open: '{"k": ', close: "}", wrap: (s: string) => `{{ ${s} }}` },
-  { open: "f(", close: ")", wrap: (s: string) => `{{ ${s} }}` },
-  { open: "a.b(", close: ")", wrap: (s: string) => `{{ ${s} }}` },
-  { open: "a[", close: "]", wrap: (s: string) => `{{ ${s} }}` },
-  { open: "not ", close: "", wrap: (s: string) => `{{ ${s} }}` },
-  { open: "-", close: "", wrap: (s: string) => `{{ ${s} }}` },
-  { open: "a ? b : ", close: "", wrap: (s: string) => `{{ ${s} }}` },
-  { open: '"#{', close: '}"', wrap: (s: string) => `{{ ${s} }}` },
+  { open: "(", close: ")" },
+  { open: "[", close: "]" },
+  { open: '{"k": ', close: "}" },
+  { open: "f(", close: ")" },
+  { open: "a.b(", close: ")" },
+  { open: "a[", close: "]" },
+  { open: "not ", close: "" },
+  { open: "-", close: "" },
+  { open: "a ? b : ", close: "" },
+  { open: '"#{', close: '}"' },
   // Left-nested chains: the parser loops, but the AST still grows one level per step.
-  { open: "", close: " ~ a", wrap: (s: string) => `{{ ${s} }}` },
-  { open: "", close: " | upper", wrap: (s: string) => `{{ ${s} }}` },
-  { open: "", close: ".b", wrap: (s: string) => `{{ ${s} }}` },
-  { open: "", close: "[0]", wrap: (s: string) => `{{ ${s} }}` },
-  { open: "", close: " is defined", wrap: (s: string) => `{{ ${s} }}` },
-  { open: "{{ ", close: "", wrap: (s: string) => s, invalid: true },
-  { open: "{% if a %}", close: "{% endif %}", wrap: (s: string) => s },
-  { open: "{% for i in a %}", close: "{% endfor %}", wrap: (s: string) => s },
-  { open: "{% block b %}", close: "{% endblock %}", wrap: (s: string) => s },
-  { open: "{% macro m() %}", close: "{% endmacro %}", wrap: (s: string) => s },
+  { open: "", close: " ~ a" },
+  { open: "", close: " | upper" },
+  { open: "", close: ".b" },
+  { open: "", close: "[0]" },
+  { open: "", close: " is defined" },
+].map((n) => ({ ...n, wrap: (s: string) => `{{ ${s} }}`, valid: true }))
+
+const TAG_NESTINGS = [
+  { open: "{{ ", close: "", wrap: (s: string) => s, valid: false },
+  { open: "{% if a %}", close: "{% endif %}", wrap: (s: string) => s, valid: true },
+  { open: "{% for i in a %}", close: "{% endfor %}", wrap: (s: string) => s, valid: true },
+  { open: "{% block b %}", close: "{% endblock %}", wrap: (s: string) => s, valid: true },
+  { open: "{% macro m() %}", close: "{% endmacro %}", wrap: (s: string) => s, valid: true },
 ]
 
+/** Parses the text and runs the features that walk the whole AST; none may throw. */
+function analyzeDeep(text: string) {
+  const a = analyze(text)
+  checkParse(text, { ast: a.ast, diagnostics: a.syntaxDiagnostics, tokens: a.tokens })
+  diagnostics(a, spec)
+  semanticTokens(a, spec)
+  documentSymbols(a)
+  foldingRanges(a)
+  for (const offset of [0, text.length >> 1, text.length]) {
+    locate(a.ast, offset)
+    hover(a, offset, spec)
+    completions(a, offset, spec)
+  }
+  return a.syntaxDiagnostics.map((d) => d.code)
+}
+
+/**
+ * The nestings, with chains in parentheses so that any order is valid: `x is defined.b` is not.
+ * Every level costs at least one unit of depth, and none more than three.
+ */
+const MIXABLE = NESTINGS.map((n) => (n.open === "" ? { ...n, open: "(", close: `)${n.close}` } : n))
+
+const SURELY_ALLOWED = 150
+const SURELY_TOO_DEEP = 600
+
 describe("deep nesting", () => {
-  test("no depth makes the parser or the features that walk the AST throw", () => {
+  for (const n of [...NESTINGS, ...TAG_NESTINGS]) {
+    test(`${JSON.stringify(n.open || n.close)}: no depth throws, and too deep gives E008`, () => {
+      fc.assert(
+        fc.property(
+          fc.oneof(
+            fc.constantFrom(0, 1, SURELY_ALLOWED, SURELY_TOO_DEEP, 3000),
+            fc.integer({ min: 0, max: 3000 }),
+          ),
+          fc.boolean(),
+          (depth, closed) => {
+            const codes = analyzeDeep(
+              n.wrap(`${n.open.repeat(depth)}x${closed ? n.close.repeat(depth) : ""}`),
+            )
+            if (closed && depth >= SURELY_TOO_DEEP) expect(codes).toContain("E008")
+            if (closed && n.valid && depth <= SURELY_ALLOWED) expect(codes).toEqual([])
+          },
+        ),
+        { numRuns: 12 },
+      )
+    })
+  }
+
+  test("mixed nesting counts every level, also across string interpolations", () => {
     fc.assert(
-      fc.property(
-        fc.constantFrom(...NESTINGS),
-        fc.integer({ min: 0, max: 12000 }),
-        fc.boolean(),
-        (n, depth, closed) => {
-          const text = n.wrap(`${n.open.repeat(depth)}x${closed ? n.close.repeat(depth) : ""}`)
-          const a = analyze(text)
-          checkParse(text, { ast: a.ast, diagnostics: a.syntaxDiagnostics, tokens: a.tokens })
-          diagnostics(a, spec)
-          semanticTokens(a, spec)
-          documentSymbols(a)
-          foldingRanges(a)
-          for (const offset of [0, text.length >> 1, text.length]) {
-            locate(a.ast, offset)
-            hover(a, offset, spec)
-            completions(a, offset, spec)
-          }
-          if (closed && depth >= 1000) {
-            expect(a.syntaxDiagnostics.map((d) => d.code)).toContain("E008")
-          }
-          if (closed && !("invalid" in n) && depth <= 100) {
-            expect(a.syntaxDiagnostics).toEqual([])
-          }
-        },
-      ),
-      { numRuns: 40 },
+      fc.property(fc.array(fc.constantFrom(...MIXABLE), { maxLength: 900 }), (levels) => {
+        const opens = levels.map((n) => n.open).join("")
+        const closes = levels
+          .map((n) => n.close)
+          .reverse()
+          .join("")
+        const codes = analyzeDeep(`{{ ${opens}x${closes} }}`)
+        if (levels.length >= SURELY_TOO_DEEP) expect(codes).toContain("E008")
+        if (levels.length <= SURELY_ALLOWED) expect(codes).toEqual([])
+      }),
+      { numRuns: 30 },
     )
+  })
+
+  test("the limit is exactly 500 levels", () => {
+    const parens = (n: number) => `{{ ${"(".repeat(n)}x${")".repeat(n)} }}`
+    // The print's own expression is the first level.
+    expect(parse(parens(499)).diagnostics).toEqual([])
+    expect(parse(parens(500)).diagnostics.map((d) => d.code)).toEqual(["E008"])
+    const ifs = (n: number) => `${"{% if a %}".repeat(n)}x${"{% endif %}".repeat(n)}`
+    expect(parse(ifs(500)).diagnostics).toEqual([])
+    expect(parse(ifs(501)).diagnostics.map((d) => d.code)).toContain("E008")
   })
 })

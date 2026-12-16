@@ -43,6 +43,7 @@ function expectRange(text: string, start: number, end: number, what: string) {
 /** Tokens are in order, don't overlap, lie inside the text and hold the text they cover. */
 function checkTokens(text: string, tokens: Token[], within: { start: number; end: number }) {
   let previousEnd = within.start
+  let previous: Token | undefined
   for (const t of tokens) {
     expectRange(text, t.start, t.end, `token ${t.kind}`)
     expect(t.start, `token ${t.kind} at ${t.start} overlaps the one before`).toBeGreaterThanOrEqual(
@@ -53,6 +54,22 @@ function checkTokens(text: string, tokens: Token[], within: { start: number; end
     if (t.kind === "operator") {
       expect(text.slice(t.start, t.end).replace(/\s+/g, " ")).toBe(t.value)
     }
+    if (t.kind === "string") {
+      expect(text[t.start], `string at ${t.start} starts with its quote`).toBe(t.quote)
+      if (!t.unterminated) {
+        expect(t.end - t.start).toBeGreaterThanOrEqual(2)
+        expect(text[t.end - 1], `string at ${t.start} ends with its quote`).toBe(t.quote)
+      }
+    }
+    // Between two tokens the lexer may only have skipped whitespace.
+    if (previous) {
+      const gap = text.slice(previous.end, t.start)
+      expect(
+        /^\s*$/.test(gap),
+        `non-space ${JSON.stringify(gap)} between tokens at ${previous.end}`,
+      ).toBe(true)
+    }
+    previous = t
     for (const part of t.parts ?? []) {
       expectRange(text, part.start, part.end, "string part")
       expect(part.start).toBeGreaterThanOrEqual(t.start)
@@ -77,8 +94,17 @@ const hasRange = (value: unknown): value is Ranged => {
 function checkNode(text: string, value: unknown, parent: Ranged | null, path: string) {
   if (value === null || typeof value !== "object") return
   if (Array.isArray(value)) {
+    let previousEnd = -1
     value.forEach((item, i) => {
       checkNode(text, item, parent, `${path}[${i}]`)
+      // Siblings are in order and don't overlap.
+      if (hasRange(item)) {
+        expect(
+          item.range.start,
+          `${path}[${i}] overlaps the sibling before it`,
+        ).toBeGreaterThanOrEqual(previousEnd)
+        previousEnd = item.range.end
+      }
     })
     return
   }

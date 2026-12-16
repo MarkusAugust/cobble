@@ -27,8 +27,17 @@ const chars = (exclude: string, minLength: number, maxLength: number) =>
 
 /** Template text between tags. Without `{` it can never start a delimiter. */
 const text = chars("{", 1, 12)
-/** The inside of a string literal: no quotes, escapes, interpolation or delimiters. */
-const stringContent = chars("\"'\\#{}%", 0, 8)
+/**
+ * The inside of a string literal, including escapes and the close delimiters of both kinds of
+ * tag, which a valid string may contain. Without `{`, it can't start an interpolation.
+ */
+const stringContent = fc.string({
+  unit: fc.oneof(
+    { arbitrary: unit("\"'\\#{}%"), weight: 8 },
+    { arbitrary: fc.constantFrom("}}", "%}", "-}}", '\\"', "\\'", "\\\\", "#", "}"), weight: 2 },
+  ),
+  maxLength: 8,
+})
 const commentContent = chars("#", 0, 10)
 const verbatimContent = fc
   .array(fc.oneof(chars("{", 1, 4), fc.constantFrom("{{ x }}", "{% if a %}", "{# c #}", "{")), {
@@ -100,8 +109,8 @@ export const { expr } = fc.letrec<{ expr: string }>((tie) => {
         .tuple(e, filterName, fc.option(args))
         .map(([x, f, a]) => `(${x}) | ${f}${a === null ? "" : `(${a})`}`),
       fc
-        .tuple(e, fc.constantFrom("is", "is not"), testName)
-        .map(([x, op, t]) => `(${x}) ${op} ${t}`),
+        .tuple(e, fc.option(ws), testName)
+        .map(([x, not, t]) => `(${x}) is${not === null ? "" : `${not}not`} ${t}`),
       fc.tuple(e, e, e).map(([c, a, b]) => `(${c}) ? (${a}) : (${b})`),
       fc.array(e, { maxLength: 3 }).map((items) => `[${items.join(", ")}]`),
       fc
@@ -333,9 +342,16 @@ export const mutatedTemplate = fc
     return points.join("")
   })
 
+/** The start of a valid template, cut at a code point: almost always in the middle of a tag. */
+export const truncatedTemplate = fc.tuple(validTemplate, fc.nat()).map(([t, at]) => {
+  const points = Array.from(t.src)
+  return points.slice(0, at % (points.length + 1)).join("")
+})
+
 /** Any template text: valid, almost valid or random. */
 export const anyTemplate = fc.oneof(
   validTemplate.map((t) => t.src),
   mutatedTemplate,
+  truncatedTemplate,
   soup,
 )

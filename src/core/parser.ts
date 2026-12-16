@@ -224,7 +224,8 @@ class Parser {
         : this.isCloseOrEof(e.token)
           ? range(e.token.start, e.token.start + 1)
           : tokenRange(e.token)
-    this.error(e.code, e.message, r)
+    // The lexer has already reported an unexpected character.
+    if (e.token.kind !== "unknown") this.error(e.code, e.message, r)
     return expr ?? { type: "Error", range: r }
   }
 

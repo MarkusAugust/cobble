@@ -172,7 +172,7 @@ describe("lexer", () => {
     expect(r.diagnostics[0].message).toContain("'😀'")
   })
 
-  test("an unterminated string ends at the close delimiter when a line break follows", () => {
+  test("an unterminated string ends at the close delimiter", () => {
     const text = '<p>{{ "abc }}</p>\n{% block content %}x{% endblock %}'
     const r = lex(text)
     expect(r.tokens[2]).toMatchObject({ kind: "string", value: "abc ", unterminated: true })
@@ -203,6 +203,38 @@ describe("lexer", () => {
     expect(lex('{% set x = "a %} b" %}').diagnostics).toEqual([])
     expect(lex('{{ "a\nb" }}').tokens[1]).toMatchObject({ kind: "string", value: "a\nb" })
     expect(lex('{{ "a\nb" }}').diagnostics).toEqual([])
+  })
+
+  test("a valid string keeps a close delimiter followed by a line break", () => {
+    for (const text of [
+      '{{ "a}}\nb" }}',
+      '{% set x = "100%}\n" %}',
+      '{{ "\\"}}\n" }}',
+      '{% set tpl = "{% if x %}\n{{ y }}{% endif %}" %}',
+      '{{ {"a": "x}}\n"} }}',
+      '{% include "a%}\n" with x %}',
+      '{{ f("x}}\n", "y") | upper }}',
+    ]) {
+      expect(lex(text).diagnostics, text).toEqual([])
+    }
+  })
+
+  test("a string cut at the close delimiter keeps the trim marker on the delimiter", () => {
+    const r = lex('{{- "abc -}}\n<p>')
+    expect(r.tokens[1]).toMatchObject({ kind: "string", value: "abc ", unterminated: true })
+    expect(r.tokens[2]).toMatchObject({ kind: "printClose", value: "-}}", trim: true })
+  })
+
+  test("a string is cut when what follows its closing quote can't follow a string", () => {
+    const text = '<p>{{ "abc }}</p><a class="x">{% block b %}{% endblock %}'
+    const r = lex(text)
+    expect(r.tokens[2]).toMatchObject({ kind: "string", value: "abc ", unterminated: true })
+    expect(r.tokens.filter((t) => t.kind === "name").map((t) => t.value)).toEqual([
+      "block",
+      "b",
+      "endblock",
+    ])
+    expect(r.diagnostics.map((d) => d.code)).toEqual(["E001"])
   })
 
   test("interpolations nested too deeply are reported, not followed", () => {
