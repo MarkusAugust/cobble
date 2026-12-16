@@ -13,7 +13,6 @@ export function autoCloseTag(analysis: Analysis, offset: number): string | null 
     if (node.openRange.end !== offset || node.closeRange) return
     const spec = tagByName.get(node.tag)
     if (!spec?.block || !spec.endTag) return
-    if (node.type === "Verbatim") return
     const open = analysis.text.slice(node.openRange.start, node.openRange.end)
     const trimStart = open.startsWith("{%-") ? "-" : ""
     const trimEnd = open.endsWith("-%}") ? "-" : ""

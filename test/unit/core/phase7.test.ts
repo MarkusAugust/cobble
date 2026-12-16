@@ -27,7 +27,7 @@ describe("auto close", () => {
     expect(close("{% set a = 1 %}§")).toBeNull()
     expect(close("{% include 'x' %}§")).toBeNull()
     expect(close("{% if x %} §")).toBeNull()
-    expect(close("{% verbatim %}§")).toBeNull()
+    expect(close("{% verbatim %}§")).toBe("{% endverbatim %}")
     expect(close("{% else %}§")).toBeNull()
   })
   test("linked editing pairs block names", () => {
