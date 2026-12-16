@@ -385,6 +385,15 @@ describe("Spring model gaps found from the documentation", () => {
         "package a;\nimport java.util.function.Function;\npublic class Upper implements Function<java.lang.String, String> {}",
       ),
     ).toEqual([])
+    // A qualified name decides by its package, whatever is imported.
+    expect(
+      kinds(
+        "package a;\nimport java.util.function.Function;\npublic class TrimFunction implements io.pebbletemplates.pebble.extension.Function {}",
+      ),
+    ).toEqual(["trim"])
+    expect(kinds("package a;\npublic class Raw implements java.util.function.Function {}")).toEqual(
+      [],
+    )
     // Without any import, Function is Pebble's, as before.
     expect(kinds("package a;\npublic class LowerFunction implements Function {}")).toEqual([
       "lower",
