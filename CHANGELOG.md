@@ -12,13 +12,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deep.
 
 ### Fixed
-- A string whose closing quote is missing no longer swallows the rest of the file. When it runs
-  past `}}` or `%}` and then reaches a line break, it ends at that delimiter, so the tags after
-  it keep their highlighting, completion and diagnostics.
+- A string whose closing quote is missing no longer swallows the rest of the file. If it runs
+  past the tag's `}}` or `%}` and either never closes or is followed by something that can't
+  follow a string, it ends at that delimiter, so the tags after it keep their highlighting,
+  completion and diagnostics. Valid strings that contain `}}` or `%}` are not affected.
 - Very deep nesting, such as thousands of `(` or `{% if %}` tags, no longer overflows the stack
   in the language server and leaves the file without any features.
 - An emoji or other character outside the Basic Multilingual Plane in an expression is reported
-  as one unexpected character instead of two broken halves.
+  as one unexpected character instead of two broken halves, and an unexpected character is
+  reported once instead of twice.
 - A syntax error at the very end of a file is placed at the end of the text instead of one
   character past it.
 

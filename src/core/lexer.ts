@@ -71,6 +71,12 @@ const SYMBOL_OPERATOR_RE = new RegExp(
   `^(?:${SYMBOL_OPERATORS.map((o) => o.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`,
 )
 
+/** What may come after a string literal: a close delimiter, an operator, punctuation or a keyword. */
+const STRING_FOLLOWER = new RegExp(
+  `\\s*(?:-?\\}\\}|-?%\\}|[)\\]},:?.\\[|]|(?:with|as|import|only|${WORD_OPERATORS.join("|")})(?![\\p{L}\\p{N}_])|${SYMBOL_OPERATOR_RE.source.slice(1)})`,
+  "uy",
+)
+
 type State = "print" | "execute" | "interpolation"
 
 /**
@@ -85,6 +91,8 @@ class Lexer {
   /** The close delimiter of the block being lexed, which an unterminated string stops at. */
   private blockClose = "}}"
   private stringDepth = 0
+  /** Quotes a string can open at and never close: see `scanString`. */
+  private readonly neverCloses = { '"': new Set<number>(), "'": new Set<number>() }
   readonly tokens: Token[] = []
   readonly diagnostics: Diagnostic[] = []
 
@@ -325,21 +333,39 @@ class Lexer {
   }
 
   /**
-   * Lexes a string literal. Without a closing quote the string would run to the end of the text
-   * and swallow every tag after it. So when it passes the block's close delimiter and then reaches
-   * a line break or the end of the text, the quote was most likely never typed: the string ends
-   * just before that delimiter, and the block closes there.
+   * Lexes a string literal. By Pebble's rules a string ends at the next unescaped quote, may span
+   * lines, and may contain `}}` or `%}`, so a missing closing quote swallows every tag after it.
+   * A string outside an interpolation that contains its block's close delimiter is therefore
+   * lexed again and cut just before that delimiter when it never closes, or when the token after
+   * its closing quote can't follow a string (like `x` in `{{ "a }}<b class="x">`). A valid
+   * template is never cut, and each string is lexed at most twice.
    */
   private lexString(quote: '"' | "'"): Token {
+    const start = this.pos
+    if (this.stringDepth === 0 && this.neverCloses[quote].has(start)) {
+      return this.scanString(quote, true).token
+    }
+    const diagnostics = this.diagnostics.length
+    const scanned = this.scanString(quote, false)
+    if (this.stringDepth > 0 || !scanned.sawClose) return scanned.token
+    if (!scanned.token.unterminated && this.canFollowString()) return scanned.token
+    this.pos = start
+    this.diagnostics.length = diagnostics
+    return this.scanString(quote, true).token
+  }
+
+  /**
+   * Scans a string from its opening quote. With `cut`, a string outside an interpolation ends
+   * before the first close delimiter of its block (and the delimiter's trim marker).
+   */
+  private scanString(quote: '"' | "'", cut: boolean): { token: Token; sawClose: boolean } {
     const start = this.pos
     this.pos += 1
     const parts: StringPart[] = []
     let textStart = this.pos
     let raw = ""
-    /** The state to go back to if the string turns out to be cut at the close delimiter. */
-    let cut:
-      | { pos: number; raw: number; parts: number; textStart: number; diagnostics: number }
-      | undefined
+    let sawClose = false
+    const escapedQuotes: number[] = []
     const flushText = () => {
       if (this.pos > textStart) {
         parts.push({
@@ -350,29 +376,19 @@ class Lexer {
         })
       }
     }
-    const unterminated = (): Token => {
-      if (cut) {
-        this.pos = cut.pos
-        raw = raw.slice(0, cut.raw)
-        parts.length = cut.parts
-        textStart = cut.textStart
-        this.diagnostics.length = cut.diagnostics
-      }
-      flushText()
-      this.error("E001", `Unterminated string: expected ${quote}`, start, start + 1)
-      return {
-        kind: "string",
-        value: raw,
-        start,
-        end: this.pos,
-        quote,
-        unterminated: true,
-        ...(parts.some((p) => p.kind === "expr") ? { parts } : {}),
-      }
-    }
+    const token = (unterminated: boolean): Token => ({
+      kind: "string",
+      value: raw,
+      start,
+      end: this.pos,
+      quote,
+      ...(unterminated ? { unterminated } : {}),
+      ...(parts.some((p) => p.kind === "expr") ? { parts } : {}),
+    })
     while (this.pos < this.text.length) {
       const ch = this.text[this.pos]
       if (ch === "\\" && this.pos + 1 < this.text.length) {
+        if (this.text[this.pos + 1] === quote) escapedQuotes.push(this.pos + 1)
         raw += this.text[this.pos + 1]
         this.pos += 2
         continue
@@ -380,26 +396,11 @@ class Lexer {
       if (ch === quote) {
         flushText()
         this.pos += 1
-        const hasInterpolation = parts.some((p) => p.kind === "expr")
-        return {
-          kind: "string",
-          value: raw,
-          start,
-          end: this.pos,
-          quote,
-          ...(hasInterpolation ? { parts } : {}),
-        }
+        return { token: token(false), sawClose }
       }
-      if (cut === undefined && this.text.startsWith(this.blockClose, this.pos)) {
-        cut = {
-          pos: this.pos,
-          raw: raw.length,
-          parts: parts.length,
-          textStart,
-          diagnostics: this.diagnostics.length,
-        }
-      } else if (cut !== undefined && (ch === "\n" || ch === "\r")) {
-        return unterminated()
+      if (this.stringDepth === 0 && this.atBlockClose()) {
+        if (cut) break
+        sawClose = true
       }
       if (quote === '"' && ch === "#" && this.text[this.pos + 1] === "{") {
         if (this.stringDepth < MAX_NESTING_DEPTH) {
@@ -423,7 +424,25 @@ class Lexer {
       raw += ch
       this.pos += 1
     }
-    return unterminated()
+    // Every later string that opens at one of these quotes would also run to the end of the text.
+    if (!cut && this.stringDepth === 0 && this.pos === this.text.length) {
+      for (const q of escapedQuotes) this.neverCloses[quote].add(q)
+    }
+    flushText()
+    this.error("E001", `Unterminated string: expected ${quote}`, start, start + 1)
+    return { token: token(true), sawClose }
+  }
+
+  /** True at the block's close delimiter, or at the trim marker in front of it. */
+  private atBlockClose(): boolean {
+    const at = this.text[this.pos] === "-" ? this.pos + 1 : this.pos
+    return this.text.startsWith(this.blockClose, at)
+  }
+
+  /** True when the next token can follow a string literal in an expression or a tag. */
+  private canFollowString(): boolean {
+    STRING_FOLLOWER.lastIndex = this.pos
+    return STRING_FOLLOWER.test(this.text)
   }
 }
 

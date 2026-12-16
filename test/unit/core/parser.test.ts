@@ -250,6 +250,14 @@ describe("statements", () => {
     expect(parse(text).diagnostics).toEqual([])
   })
 
+  test("an unexpected character is reported once, by the lexer", () => {
+    expect(parse("{{ 😀 }}").diagnostics.map((d) => [d.code, d.start, d.end])).toEqual([
+      ["E006", 3, 5],
+    ])
+    expect(codes("{{ a $ b }}")).toEqual(["E006"])
+    expect(codes("{% set x = $ %}")).toEqual(["E006"])
+  })
+
   test("an error at the end of the text stays inside the text", () => {
     const r = parse("{{ a ~")
     expect(r.diagnostics.map((d) => [d.code, d.start, d.end])).toEqual([

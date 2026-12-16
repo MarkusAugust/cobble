@@ -19,6 +19,9 @@ const SHAPES: Record<string, (n: number) => string> = {
   "unexpected characters": (n) => `{{ ${"$".repeat(n)} }}`,
   "tags nested past the limit": (n) => "{% if a %}".repeat(n),
   "long chain": (n) => `{{ a${" ~ b".repeat(n)} }}`,
+  "cut strings on one line": (n) => '<p>{{ "a }}</p><a class="x">'.repeat(n),
+  "escaped quotes that never close": (n) => '{{ \\"a }} '.repeat(n),
+  "single-quoted strings that never close": (n) => "{% \\'a %} ".repeat(n),
 }
 
 function fastest(text: string): number {
@@ -46,5 +49,19 @@ describe("parse time growth", () => {
       const large = fastest(build(n * 10))
       expect(large / base).toBeLessThan(MAX_RATIO)
     })
+  }
+})
+
+describe("strings cut inside interpolations", () => {
+  // If each level of `#{` made the lexer read the rest of the line again, the time would double
+  // per level: 26 levels would take seconds instead of well under a millisecond.
+  for (const text of [
+    `{{ ${'"}}#{'.repeat(26)}`,
+    `{% set a = ${'"%}#{'.repeat(26)}`,
+    `${'<p>{{ "x }} #{ '.repeat(26)}\n`,
+  ]) {
+    test(`${JSON.stringify(text.slice(0, 16))}… parses without hanging`, () => {
+      analyze(text)
+    }, 2000)
   }
 })
