@@ -90,9 +90,14 @@ describe("Java parse time growth", () => {
       inner: undefined,
     })
     // Never closed: the skip stops at the `;` or `=`, and the next member is still read.
-    for (const end of [";", " = null;"]) {
+    expect(deepest("List<@A @B(1) String>")).toMatchObject({ name: "List", raw: "List" })
+    expect(deepest("String[][]")).toEqual({ name: "Array", raw: "String[][]", inner: "Array" })
+    for (const end of [";", " = null;", " nested = a > b;", " nested = x -> y > z;"]) {
       const text = `class D {\n  private ${"List<".repeat(101)}String${end}\n  int after;\n}`
-      expect(parseJava(text, "/D.java").classes[0].fields.map((f) => f.name)).toContain("after")
+      const fields = parseJava(text, "/D.java").classes[0].fields.map((f) => f.name)
+      // The skip stops at `;` or `=`, so nothing after them becomes a field of its own.
+      expect(fields.filter((f) => f !== "nested" && f !== "after")).toEqual([])
+      expect(fields).toContain("after")
     }
   })
 
