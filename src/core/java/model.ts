@@ -324,7 +324,10 @@ export class JavaModel {
         )
         perView.set(call.view, list)
       }
-      const rendersBody = bodyOnly || m.annotations.some((a) => a.name === "ResponseBody")
+      // A ModelAndView is rendered even from a @RestController or @ResponseBody handler.
+      const rendersBody =
+        m.returnType.name !== "ModelAndView" &&
+        (bodyOnly || m.annotations.some((a) => a.name === "ResponseBody"))
       if (
         !rendersBody &&
         (isHandler ||
@@ -775,14 +778,19 @@ export class JavaModel {
   }
 
   private collectImplementation(cls: JavaClass, file: JavaFile) {
-    // `Function` may be java.util.function.Function, which is no Pebble extension.
-    const jdkFunction = (t: JavaType) =>
-      t.raw.startsWith("java.util.function.") ||
-      (!t.raw.includes(".") &&
-        file.imports.some(
-          (i) => i === "java.util.function.Function" || i === "java.util.function.*",
-        ) &&
-        !file.imports.includes("io.pebbletemplates.pebble.extension.Function"))
+    // `Function` may be java.util.function.Function, which is no Pebble extension. Java's rules
+    // decide: a qualified name, then a single-type import, then a wildcard one. Pebble's Function
+    // takes no type arguments, so one written with them is the JDK's.
+    const jdkFunction = (t: JavaType) => {
+      if (t.args.length > 0) return true
+      if (t.raw.includes(".")) return t.raw.startsWith("java.util.function.")
+      const single = file.imports.find((i) => i.endsWith(".Function"))
+      if (single) return single === "java.util.function.Function"
+      return (
+        file.imports.includes("java.util.function.*") &&
+        !file.imports.some((i) => i.endsWith(".pebble.extension.*"))
+      )
+    }
     const pebbleType = (t: JavaType) => !(t.name === "Function" && jdkFunction(t))
     const implementsAny = (names: string[]) =>
       cls.interfaces.some((i) => names.includes(i.name) && pebbleType(i)) ||
