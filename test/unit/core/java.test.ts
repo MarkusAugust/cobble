@@ -464,6 +464,30 @@ describe("Unicode names and line endings", () => {
     }
   })
 
+  test("${ in a Java string is text, not a template, inside blocks too", () => {
+    const text = `package a;
+@Controller
+class C {
+  @GetMapping("/x")
+  String x(Model model, List<String> keys, String s, boolean flag) {
+    for (String k : keys) {
+      s = s.replace("\${", "");
+      model.addAttribute("loop", new Order());
+    }
+    if (flag) {
+      StringBuilder sb = new StringBuilder();
+      sb.append("\${"); sb.append(s); sb.append("}");
+      model.addAttribute("branch", new Order());
+    }
+    return "view";
+  }
+}
+class Order {}
+`
+    const model = new JavaModel([parseJava(text, "/C.java")])
+    expect(model.attributesForView("view").map((a) => a.name)).toEqual(["loop", "branch"])
+  })
+
   test("a string ending in $ or holding ${…} in Java ends at its quote", () => {
     const text =
       'package a;\n@Controller\nclass C {\n  @Value("${app.name}") String app;\n  @GetMapping("/x")\n  String x(Model model, String s) {\n    if (s.matches("^a$")) model.addAttribute("user", new User());\n    return "view";\n  }\n}\nclass User {}'

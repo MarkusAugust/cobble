@@ -105,7 +105,21 @@ export class JavaModel {
   private readonly globalAttributes: TemplateAttribute[] = []
   readonly extensions: JavaExtensionEntry[] = []
 
+  /** Methods from Kotlin files, whose strings may hold `${…}` templates. */
+  private readonly kotlinMethods = new Set<JavaMethod>()
+
+  /** A method body with comments and string contents masked, as its language reads them. */
+  private mask(method: JavaMethod): string {
+    return maskJava(method.body, { kotlin: this.kotlinMethods.has(method) })
+  }
+
   constructor(files: JavaFile[]) {
+    for (const f of files) {
+      if (f.filePath.endsWith(".kt")) {
+        for (const m of f.topLevelFunctions ?? []) this.kotlinMethods.add(m)
+        for (const c of f.classes) for (const m of c.methods) this.kotlinMethods.add(m)
+      }
+    }
     for (const f of files) {
       for (const c of f.classes) {
         const list = this.classes.get(c.name) ?? []
@@ -360,7 +374,7 @@ export class JavaModel {
     method: JavaMethod,
   ): { view: string; attributes: { name: string; type: JavaType; offset: number }[] }[] {
     const body = method.body
-    const masked = maskJava(body)
+    const masked = this.mask(method)
     const calls: {
       view: string
       attributes: { name: string; type: JavaType; offset: number }[]
@@ -437,7 +451,7 @@ export class JavaModel {
       return out
     }
     if (/^[\p{L}_$][\p{L}\p{N}\p{M}_$]*$/u.test(e)) {
-      const masked = maskJava(method.body)
+      const masked = this.mask(method)
       const init = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_$])${e}\\s*(?::[^=\\n]+)?=\\s*`, "u").exec(
         masked,
       )
@@ -501,7 +515,7 @@ export class JavaModel {
   }
 
   private springViewNamesOf(method: JavaMethod): string[] {
-    const masked = maskJava(method.body)
+    const masked = this.mask(method)
     const out = new Set<string>()
     for (const lit of stringLiterals(method.body)) {
       const before = masked.slice(Math.max(0, lit.start - 40), lit.start)
@@ -521,7 +535,7 @@ export class JavaModel {
   private attributesOf(cls: JavaClass, method: JavaMethod): TemplateAttribute[] {
     const out: TemplateAttribute[] = []
     const body = method.body
-    const masked = maskJava(body)
+    const masked = this.mask(method)
     for (const p of method.params) {
       const ann = p.annotations.find((a) => a.name === "ModelAttribute")
       if (ann)
@@ -696,7 +710,7 @@ export class JavaModel {
     method: JavaMethod,
     depth: number,
   ): JavaType | undefined {
-    const masked = maskJava(method.body)
+    const masked = this.mask(method)
     // Kotlin: val name: Type = … / val name = expr
     const kt = new RegExp(`\\b(?:val|var)\\s+${name}\\s*(?::\\s*([^=\\n]+?))?\\s*=\\s*`, "u").exec(
       masked,
@@ -743,7 +757,7 @@ export class JavaModel {
               ? "test"
               : undefined
       if (!k) continue
-      const masked = maskJava(m.body)
+      const masked = this.mask(m)
       for (const r of masked.matchAll(
         /\.put\s*\(\s*"(_*)"\s*,\s*new\s+([\p{L}_$][\p{L}\p{N}\p{M}_$.]*)/gu,
       )) {

@@ -84,12 +84,12 @@ export interface JavaFile {
 
 /**
  * Replaces comments with spaces and string/char literal contents with underscores, keeping
- * offsets and line breaks. It serves Java and Kotlin, so a `"` string may hold Kotlin `${…}`
- * templates, which are read to their `}` like code, nested strings and lines included. A string
- * ends at its line when it isn't closed, and so does one whose template never closes properly.
+ * offsets and line breaks. A string ends at its line when it isn't closed. With `kotlin`, a
+ * string's `${…}` templates are read to their `}` like code, nested strings and lines included;
+ * Java has no templates, so there `${` is plain text.
  */
-export function maskJava(text: string): string {
-  return new Masker(text).mask()
+export function maskJava(text: string, options: { kotlin?: boolean } = {}): string {
+  return new Masker(text, !!options.kotlin).mask()
 }
 
 const MAX_MASK_TEMPLATE_DEPTH = 100
@@ -100,7 +100,10 @@ class Masker {
   /** Set once a template ran to the end of the text; later ones then end at their line. */
   private strictLines = false
 
-  constructor(private readonly text: string) {
+  constructor(
+    private readonly text: string,
+    private readonly templates: boolean,
+  ) {
     this.out = text.split("")
   }
 
@@ -138,7 +141,12 @@ class Masker {
     if (text.startsWith('"""', i)) {
       let j = i + 3
       while (j < n && !text.startsWith('"""', j)) {
-        if (text[j] === "$" && text[j + 1] === "{" && depth < MAX_MASK_TEMPLATE_DEPTH) {
+        if (
+          this.templates &&
+          text[j] === "$" &&
+          text[j + 1] === "{" &&
+          depth < MAX_MASK_TEMPLATE_DEPTH
+        ) {
           j = this.template(j + 2, depth + 1, false).end
         } else j++
       }
@@ -153,7 +161,12 @@ class Masker {
       else if (text[j] === '"') {
         this.blank(i + 1, j, "_")
         return j + 1
-      } else if (text[j] === "$" && text[j + 1] === "{" && depth < MAX_MASK_TEMPLATE_DEPTH) {
+      } else if (
+        this.templates &&
+        text[j] === "$" &&
+        text[j + 1] === "{" &&
+        depth < MAX_MASK_TEMPLATE_DEPTH
+      ) {
         const t = this.template(j + 2, depth + 1, true)
         if (!t.closed) {
           j = t.end
