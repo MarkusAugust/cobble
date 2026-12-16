@@ -48,7 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     first line break;
   - companion objects, enum entries with bodies, backtick names, generic extension receivers,
     `vararg`, nullable and function types, projections, `@field:` and `@[…]` annotations, and
-    `value = [...]` arguments are read correctly.
+    `value = [...]` and `path = [...]` arguments, and names with combining marks are read
+    correctly;
+  - a property whose type is not written yet (`val name:`) no longer takes the declaration on
+    the next line as its type.
 
 ## [1.0.3] - 2026-10-05
 

@@ -325,8 +325,9 @@ class KotlinParser {
         continue
       }
       const next = this.tokens[k + 1]
-      if (t.kind === "ident" && t.value === "value" && next?.kind === "punct" && next.value === "=")
-        return stringAt(k + 2)
+      // Spring's `path` is an alias for `value`.
+      const named = t.kind === "ident" && (t.value === "value" || t.value === "path")
+      if (named && next?.kind === "punct" && next.value === "=") return stringAt(k + 2)
     }
     return undefined
   }
@@ -718,7 +719,9 @@ class KotlinParser {
     let type: JavaType | null = null
     if (this.isPunct(":")) {
       this.i++
-      type = this.readType()
+      // `val name:` with the type not written yet: the next line's declaration is not the type.
+      const next = this.peek()
+      if (!(next?.nl && this.startsDeclaration(this.i))) type = this.readType()
     }
     let initializer: string | undefined
     if (this.isIdent("by")) {

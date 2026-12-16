@@ -18,7 +18,8 @@ export interface KotlinToken extends JavaToken {
   nl: boolean
 }
 
-const IDENT = /[\p{L}_][\p{L}\p{N}_]*/uy
+// As the Kotlin compiler reads them: letters and `_`, then also digits and combining marks.
+const IDENT = /[\p{L}\p{Nl}_][\p{L}\p{Nl}\p{N}\p{M}_]*/uy
 const NUMBER = /[0-9](?:[eEpP][+-]|[0-9a-zA-Z_]|\.[0-9])*/y
 const MULTI_PUNCT = ["->", "::"]
 export const MAX_TEMPLATE_DEPTH = 100
