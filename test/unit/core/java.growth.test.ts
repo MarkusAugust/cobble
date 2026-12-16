@@ -13,6 +13,7 @@ const SHAPES: Record<string, (n: number) => string> = {
   "unclosed generics": (n) => `class X { ${"Map<String, List<".repeat(n)} }`,
   "unclosed braces": (n) => `class X { void f() ${"{ if (a) ".repeat(n)}`,
   "nested classes": (n) => `${"class A { ".repeat(n)}${"} ".repeat(n)}`,
+  "unclosed type parameters": (n) => `class X { ${"public <T extends List<".repeat(n)} }`,
 }
 
 function fastest(text: string): number {

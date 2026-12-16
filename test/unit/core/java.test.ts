@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { readdirSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { type JavaFile, JavaModel, parseJava, parseType } from "../../../src/core"
+import { matchBrackets, tokenizeJava } from "../../../src/core/java/tokens"
 
 const root = join(import.meta.dir, "..", "fixtures", "java")
 function loadAll(dir: string, out: JavaFile[] = []): JavaFile[] {
@@ -207,5 +208,45 @@ describe("parseJava on constructs that broke the regex parser", () => {
     }`)
     expect(cls.fields.map((f) => f.name)).toEqual(["code", "r", "c"])
     expect(cls.methods.map((m) => m.name)).toEqual(["<init>", "getCode"])
+  })
+})
+
+describe("tokenizeJava", () => {
+  const values = (src: string) => tokenizeJava(src).map((t) => `${t.kind}:${t.value}`)
+
+  test("comments are dropped, and a block comment ends only at */", () => {
+    expect(values("a // b {\nc /* d * / } */ e")).toEqual(["ident:a", "ident:c", "ident:e"])
+  })
+
+  test("strings and chars keep escapes and stop at the end of their line", () => {
+    expect(values('"a\\"b" x')).toEqual(['string:"a\\"b"', "ident:x"])
+    expect(values("'\\'' '\"' y")).toEqual(["char:'\\''", "char:'\"'", "ident:y"])
+    expect(values('"open\nnext')).toEqual(['string:"open', "ident:next"])
+  })
+
+  test("a text block may hold quotes and ends at three of them", () => {
+    expect(values('"""\n a " "" \\""" b\n""" z')).toEqual([
+      'string:"""\n a " "" \\""" b\n"""',
+      "ident:z",
+    ])
+  })
+
+  test("names may use any letter, and numbers keep their suffixes", () => {
+    expect(values("ærlig 名前 $x 1_000L 0x1F 2.5e-3f")).toEqual([
+      "ident:ærlig",
+      "ident:名前",
+      "ident:$x",
+      "number:1_000L",
+      "number:0x1F",
+      "number:2.5e-3f",
+    ])
+  })
+
+  test("brackets match per kind, and an unclosed one points past the end", () => {
+    const tokens = tokenizeJava("{ ) ( [ }")
+    const match = matchBrackets(tokens)
+    expect(match[0]).toBe(4)
+    expect(match[2]).toBe(tokens.length)
+    expect(match[3]).toBe(tokens.length)
   })
 })
