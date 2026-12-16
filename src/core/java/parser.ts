@@ -248,6 +248,7 @@ export function parseJava(text: string, filePath: string): JavaFile {
 const TYPE_KEYWORDS = new Set(["class", "interface", "enum"])
 const MAX_TYPE_DEPTH = 100
 const MAX_CLASS_DEPTH = 200
+const MAX_ANGLE_TOKENS = 256
 const NOT_A_TYPE = new Set(["return", "throw", "new", "else", "case", "assert", "yield"])
 
 /**
@@ -302,7 +303,9 @@ class DeclarationParser {
   /** Index after the `>` closing the `<` at `open`, or `open + 1` when it isn't closed nearby. */
   private afterAngle(open: number): number {
     let depth = 0
-    for (let k = open; k < this.limit; k++) {
+    // No real type parameter list is this long; the cap keeps a run of unclosed ones linear.
+    const end = Math.min(this.limit, open + MAX_ANGLE_TOKENS)
+    for (let k = open; k < end; k++) {
       const t = this.tokens[k]
       if (t.kind !== "punct") continue
       if (t.value === "<") depth++

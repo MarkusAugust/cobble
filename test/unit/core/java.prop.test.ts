@@ -22,7 +22,7 @@ function typeShape(actual: JavaType | undefined, expected: TypeShape | null | un
   const args: (TypeShape | null | undefined)[] = actual.args.map((a, i) =>
     typeShape(a, i < (expected?.args.length ?? 0) ? expected?.args[i] : undefined),
   )
-  return { name: actual.name, args }
+  return { name: actual.name, args, raw: actual.raw }
 }
 
 const annotationShape = (list: JavaAnnotation[]): ExpectedAnnotation[] =>
@@ -92,6 +92,8 @@ describe("Java parser properties", () => {
             expect(text.slice(m.nameOffset, m.nameOffset + name.length)).toBe(name)
             if (m.bodyOffset !== -1) {
               expect(text.slice(m.bodyOffset, m.bodyOffset + m.body.length)).toBe(m.body)
+              expect(text[m.bodyOffset - 1], "the body follows its {").toBe("{")
+              expect(text[m.bodyOffset + m.body.length], "the body ends at its }").toBe("}")
             }
           }
         }
