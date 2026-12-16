@@ -246,6 +246,26 @@ describe("parseJava on constructs found by an adversarial review", () => {
     expect(cls.methods.map((m) => [m.name, m.returnType.raw])).toEqual([["all", "String[]"]])
   })
 
+  test("type arguments in method references and instanceof patterns don't start new fields", () => {
+    const cls = only(`class X {
+      Supplier<Triple<A, B, C>> s = Triple<A, B, C>::new, s2 = HashMap<String, int[]>::new;
+      Function<Object[], List<Object>> f = Arrays::<Object, Object, Object>asList;
+      boolean b = o instanceof Triple<A, B, C> t && t.ok(), c = false;
+    }`)
+    expect(cls.fields.map((f) => [f.name, f.initializer])).toEqual([
+      ["s", "Triple<A, B, C>::new"],
+      ["s2", "HashMap<String, int[]>::new"],
+      ["f", "Arrays::<Object, Object, Object>asList"],
+      ["b", "o instanceof Triple<A, B, C> t && t.ok()"],
+      ["c", "false"],
+    ])
+  })
+
+  test("an annotated varargs parameter is read", () => {
+    const cls = only("class X { void f(String @A ... xs) {} }")
+    expect(cls.methods[0].params.map((p) => [p.name, p.type.raw])).toEqual([["xs", "String[]"]])
+  })
+
   test("an annotation type declares an interface with its elements as methods", () => {
     const cls = only(
       'public @interface Route { String value() default ""; int[] codes() default {200}; }',

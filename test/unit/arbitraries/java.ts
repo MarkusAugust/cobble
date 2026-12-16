@@ -197,6 +197,10 @@ const expression = fc.oneof(
     "a < b",
     "c > d",
     "(Map<String, Integer>) x",
+    "Triple<A, B, C>::new",
+    "HashMap<String, int[]>::new",
+    "Arrays::<Object, Object, Object>asList",
+    "o instanceof Triple<A, B, C> t && t.ok()",
     "compute()",
     "List.of(1, 2)",
     "x -> x + 1",
@@ -268,13 +272,17 @@ const param: fc.Arbitrary<Gen<ExpectedParam>> = fc
   }))
 
 const params = fc
-  .tuple(fc.array(param, { maxLength: 3 }), fc.option(fc.tuple(type, ident)), sp)
+  .tuple(
+    fc.array(param, { maxLength: 3 }),
+    fc.option(fc.tuple(type, ident, fc.constantFrom("", " @A "))),
+    sp,
+  )
   .map(([list, varargs, s]) => {
     const all = [...list]
     if (varargs) {
-      const [t, n] = varargs
+      const [t, n, varargsAnnotation] = varargs
       all.push({
-        src: `${t.src}... ${n}`,
+        src: `${t.src}${varargsAnnotation}... ${n}`,
         model: { name: n, type: arrayOf(t.model), annotations: [] },
       })
     }
