@@ -101,6 +101,8 @@ const stringContent = fc
       '${"${"\\""}"}',
       "${ {1}() }",
       '${xs.map { it }.joinToString("}")}',
+      "${format(\n        a,\n    )}",
+      "${xs.joinToString {\n        it\n    }}",
     ),
     { maxLength: 6 },
   )

@@ -74,6 +74,8 @@ const DECLARATION_START = new Set([
   "get",
   "set",
 ])
+/** Tokens that can't end an expression, so the line after them continues it. */
+const CONTINUING = new Set([".", ",", "=", "->", "::", ":", "&", "|", "*", "/", "%"])
 const RETURN_PREFIX = "return "
 const MAX_TYPE_DEPTH = 100
 const MAX_CLASS_DEPTH = 200
@@ -166,7 +168,22 @@ class KotlinParser {
   private startsDeclaration(k: number): boolean {
     const t = this.tokens[k]
     if (t.kind === "punct") return t.value === "@"
-    return t.kind === "ident" && DECLARATION_START.has(t.value)
+    if (t.kind !== "ident") return false
+    // Context receivers: `context(Logger) fun log()`.
+    if (t.value === "context") return this.tokens[k + 1]?.value === "("
+    return DECLARATION_START.has(t.value)
+  }
+
+  /** Whether the line ending with the token at `k` goes on, as after `+`, `.` or `=`. */
+  private continuesLine(k: number): boolean {
+    const t = this.tokens[k]
+    if (t?.kind !== "punct") return false
+    if (t.value === "+" || t.value === "-") {
+      // Not after a postfix `++` or `--`.
+      const before = this.tokens[k - 1]
+      return !(before?.value === t.value && before.end === t.start)
+    }
+    return CONTINUING.has(t.value)
   }
 
   /**
@@ -178,7 +195,13 @@ class KotlinParser {
     const start = this.i
     while (this.i < this.limit) {
       const t = this.tokens[this.i]
-      if (this.i > start && t.nl && this.startsDeclaration(this.i)) return
+      if (
+        this.i > start &&
+        t.nl &&
+        !this.continuesLine(this.i - 1) &&
+        this.startsDeclaration(this.i)
+      )
+        return
       if (t.kind === "punct") {
         if (t.value === ";" || t.value === ")" || t.value === "]" || t.value === "}") return
         if (stop?.(this.i)) return
@@ -231,6 +254,7 @@ class KotlinParser {
     for (;;) {
       const next = this.peek(1)
       if (this.isPunct("@")) this.readAnnotations(annotations)
+      else if (this.isIdent("context") && this.isPunct("(", 1)) this.i = this.after(this.i + 1)
       else if (this.isIdent("fun") && this.isIdent("interface", 1)) {
         modifiers.push("fun")
         this.i++

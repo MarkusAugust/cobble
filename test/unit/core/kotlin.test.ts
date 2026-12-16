@@ -175,6 +175,42 @@ describe("kotlin parser regressions", () => {
     expect(cls.methods[0]).toMatchObject({ name: "g", body: "return x" })
   })
 
+  test("a template may span lines while a bracket in it is open", () => {
+    const text = [
+      "class F {",
+      '    fun msg(a: Int) = "value: ${format(',
+      "        a,",
+      '    )}"',
+      '    fun users() = log.info("Users: ${users.joinToString {',
+      "        it.name",
+      '    }}")',
+      '    fun next(): String = "next"',
+      "    val after = 1",
+      "}",
+    ].join("\n")
+    const cls = parse(text).classes[0]
+    expect(cls.methods.map((m) => m.name)).toEqual(["msg", "users", "next"])
+    expect(cls.fields.map((f) => f.name)).toEqual(["after"])
+    expect(parse(text).topLevelFunctions).toEqual([])
+  })
+
+  test("context receivers and lines that go on after an operator", () => {
+    const text = [
+      "class A {",
+      "    val x = 1",
+      "    context(Logger) fun log() {}",
+      "    fun a() = compute(x) +",
+      "        value",
+      "    fun b() = 1",
+      "}",
+    ].join("\n")
+    const cls = parse(text).classes[0]
+    expect(cls.fields.map((f) => `${f.name}:${f.type.name}:${f.initializer}`)).toEqual(["x:Int:1"])
+    expect(cls.methods.map((m) => m.name)).toEqual(["log", "a", "b"])
+    expect(cls.methods[1].body).toBe("return compute(x) +\n        value")
+    expect(cls.methods[2].modifiers).toEqual([])
+  })
+
   test("a nested block comment doesn't end at its first */", () => {
     const text = "class A {\n    /* outer /* inner */ val hidden = 1 */\n    val shown = 2\n}"
     expect(fieldsOf(text)).toEqual(["shown:Int"])
@@ -315,6 +351,12 @@ describe("kotlin tokenizer", () => {
   test("an unclosed line string or template ends at its line", () => {
     expect(values('a = "open\nb')).toEqual(["a", "=", '"open', "b"])
     expect(values('a = "${open\nb')).toEqual(["a", "=", '"${open', "b"])
+  })
+
+  test("a template with an open bracket goes on to the next line", () => {
+    expect(values('"${format(\n  a,\n)}" x')).toEqual(['"${format(\n  a,\n)}"', "x"])
+    // Never closed: the string ends at the template's first line break.
+    expect(values('a = "${f(\nb')).toEqual(["a", "=", '"${f(', "b"])
   })
 
   test("block comments nest, and a line break inside one counts", () => {
