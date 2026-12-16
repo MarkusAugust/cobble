@@ -452,11 +452,23 @@ describe("Unicode names and line endings", () => {
   })
 
   test("a Kotlin template over several lines doesn't end its string at the line break", () => {
+    for (const template of [
+      '"n: ${\n      listOf(1).size\n    }"',
+      '"n: ${\n      listOf(1).joinToString { it.toString() }\n    }"',
+      '"n: ${\n      mapOf("k" to 1).size\n    }"',
+    ]) {
+      const text = `package a\n@Controller\nclass K {\n  @GetMapping("/k")\n  fun k(model: Model): String {\n    val label = ${template}\n    model["order"] = Order()\n    return "kview"\n  }\n}\nclass Order`
+      const model = new JavaModel([parseKotlin(text, "/K.kt")])
+      expect(model.viewNames()).toEqual(["kview"])
+      expect(model.attributesForView("kview").map((a) => a.name)).toEqual(["order"])
+    }
+  })
+
+  test("a string ending in $ or holding ${…} in Java ends at its quote", () => {
     const text =
-      'package a\n@Controller\nclass K {\n  @GetMapping("/k")\n  fun k(model: Model): String {\n    val label = "n: ${\n      listOf(1).size\n    }"\n    model["order"] = Order()\n    return "kview"\n  }\n}\nclass Order'
-    const model = new JavaModel([parseKotlin(text, "/K.kt")])
-    expect(model.viewNames()).toEqual(["kview"])
-    expect(model.attributesForView("kview").map((a) => a.name)).toEqual(["order"])
+      'package a;\n@Controller\nclass C {\n  @Value("${app.name}") String app;\n  @GetMapping("/x")\n  String x(Model model, String s) {\n    if (s.matches("^a$")) model.addAttribute("user", new User());\n    return "view";\n  }\n}\nclass User {}'
+    const model = new JavaModel([parseJava(text, "/C.java")])
+    expect(model.attributesForView("view").map((a) => a.name)).toEqual(["user"])
   })
 
   test("a call to a non-ASCII getter takes the property's type", () => {
