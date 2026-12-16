@@ -211,6 +211,53 @@ describe("parseJava on constructs that broke the regex parser", () => {
   })
 })
 
+describe("parseJava on constructs found by an adversarial review", () => {
+  const only = (src: string) => parseJava(src, "/X.java").classes[0]
+
+  test("commas in explicit type arguments of an initializer don't start new fields", () => {
+    const cls = only(`@Data class Form {
+      private Map<String, Object[]> extra = new LinkedHashMap<String, Object[]>();
+      private BiFunction<String,String,String> join = new BiFunction<String, String, String>() {
+        public String apply(String a, String b) { return a + b; }
+      };
+      private Map<String, Integer> empty = Collections.<String, Integer>emptyMap(), other = null;
+      private boolean small = a < b, big = c > d;
+    }`)
+    expect(cls.fields.map((f) => [f.name, f.initializer?.split("\n")[0]])).toEqual([
+      ["extra", "new LinkedHashMap<String, Object[]>()"],
+      ["join", "new BiFunction<String, String, String>() {"],
+      ["empty", "Collections.<String, Integer>emptyMap()"],
+      ["other", "null"],
+      ["small", "a < b"],
+      ["big", "c > d"],
+    ])
+  })
+
+  test("type annotations on array dimensions and inside qualified names are skipped", () => {
+    const cls = only(`class X {
+      String @NonNull [] names;
+      java.util.@Nullable List<String> xs;
+      public String @Nullable [] all() { return null; }
+    }`)
+    expect(cls.fields.map((f) => [f.name, f.type.raw])).toEqual([
+      ["names", "String[]"],
+      ["xs", "java.util.List<String>"],
+    ])
+    expect(cls.methods.map((m) => [m.name, m.returnType.raw])).toEqual([["all", "String[]"]])
+  })
+
+  test("an annotation type declares an interface with its elements as methods", () => {
+    const cls = only(
+      'public @interface Route { String value() default ""; int[] codes() default {200}; }',
+    )
+    expect(cls.kind).toBe("interface")
+    expect(cls.methods.map((m) => `${m.returnType.raw} ${m.name}`)).toEqual([
+      "String value",
+      "int[] codes",
+    ])
+  })
+})
+
 describe("tokenizeJava", () => {
   const values = (src: string) => tokenizeJava(src).map((t) => `${t.kind}:${t.value}`)
 
