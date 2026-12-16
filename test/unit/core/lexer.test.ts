@@ -219,6 +219,11 @@ describe("lexer", () => {
     }
   })
 
+  test("a custom tag may take a string followed by a word", () => {
+    expect(lex('{% mytag "a%}" foo %}').diagnostics).toEqual([])
+    expect(lex('{% mytag "a%}" foo %}').tokens[2]).toMatchObject({ kind: "string", value: "a%}" })
+  })
+
   test("a string cut at the close delimiter keeps the trim marker on the delimiter", () => {
     const r = lex('{{- "abc -}}\n<p>')
     expect(r.tokens[1]).toMatchObject({ kind: "string", value: "abc ", unterminated: true })

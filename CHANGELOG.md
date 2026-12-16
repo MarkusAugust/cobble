@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A string whose closing quote is missing no longer swallows the rest of the file. If it runs
   past the tag's `}}` or `%}` and either never closes or is followed by something that can't
   follow a string, it ends at that delimiter, so the tags after it keep their highlighting,
-  completion and diagnostics. Valid strings that contain `}}` or `%}` are not affected.
+  completion and diagnostics. Valid strings that contain `}}` or `%}`, and strings in custom
+  tags, are not affected.
 - Very deep nesting, such as thousands of `(` or `{% if %}` tags, no longer overflows the stack
   in the language server and leaves the file without any features.
 - An emoji or other character outside the Basic Multilingual Plane in an expression is reported
