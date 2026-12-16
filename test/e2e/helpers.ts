@@ -160,3 +160,30 @@ export async function diagnosticsFor(
 }
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+const MARKER = "e2eMarkerFilter"
+
+/**
+ * The Pebble diagnostics for the document as it is, once the server has provably validated it.
+ * An empty list after a fixed wait proves nothing, since it is also what a slow or broken
+ * server gives. So this adds an unknown filter, waits for its warning, removes it, and waits
+ * for the warning to go: the diagnostics then are those of the unchanged text.
+ */
+export async function validatedDiagnostics(doc: vscode.TextDocument): Promise<vscode.Diagnostic[]> {
+  const editor = await vscode.window.showTextDocument(doc)
+  const end = doc.positionAt(doc.getText().length)
+  const hasMarker = (list: vscode.Diagnostic[]) => list.some((d) => d.message.includes(MARKER))
+  assert.ok(await editor.edit((e) => e.insert(end, `{{ 0 | ${MARKER} }}`)))
+  const marked = await waitFor(() => pebbleDiagnostics(doc.uri), hasMarker)
+  assert.ok(hasMarker(marked), "the server never validated the document")
+  assert.ok(
+    await editor.edit((e) => e.delete(new vscode.Range(end, doc.positionAt(doc.getText().length)))),
+  )
+  const settled = await waitFor(
+    () => pebbleDiagnostics(doc.uri),
+    (list) => !hasMarker(list),
+  )
+  assert.ok(!hasMarker(settled), "the server never validated the document again")
+  await vscode.commands.executeCommand("workbench.action.files.revert")
+  return settled
+}

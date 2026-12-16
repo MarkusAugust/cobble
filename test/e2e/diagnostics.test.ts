@@ -1,5 +1,5 @@
 import * as assert from "node:assert/strict"
-import { diagnosticsFor, open, pebbleDiagnostics, sleep } from "./helpers"
+import { diagnosticsFor, open, validatedDiagnostics } from "./helpers"
 
 describe("diagnostics", () => {
   it("reports unclosed tags, unknown filters and missing templates", async () => {
@@ -11,10 +11,8 @@ describe("diagnostics", () => {
 
   it("reports nothing for valid templates and plain html", async () => {
     const child = await open("templates/child.peb")
-    await sleep(800)
-    assert.deepEqual(pebbleDiagnostics(child.uri), [])
+    assert.deepEqual(await validatedDiagnostics(child), [])
     const plain = await open("pages/plain.html")
-    await sleep(800)
-    assert.deepEqual(pebbleDiagnostics(plain.uri), [])
+    assert.deepEqual(await validatedDiagnostics(plain), [])
   })
 })

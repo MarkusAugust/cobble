@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: 1.4.4
       - run: bun install --frozen-lockfile
       - name: Verify tag matches package version
         run: |
@@ -23,6 +23,16 @@ jobs:
             exit 1
           fi
       - run: bun run check
+      # The same integration tests as CI, so a tag can't publish what they would have stopped.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/cache@v6
+        with:
+          path: .vscode-test
+          key: vscode-test-${{ runner.os }}-stable
+      - name: Integration tests in VS Code
+        run: xvfb-run -a bun run test:e2e
       - run: bun run package
       - name: Publish to the Visual Studio Marketplace
         run: bunx @vscode/vsce publish --no-dependencies --packagePath *.vsix
