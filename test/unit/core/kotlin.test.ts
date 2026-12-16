@@ -374,6 +374,28 @@ describe("kotlin parser regressions", () => {
   })
 })
 
+describe("kotlin names, half-typed types and annotation paths", () => {
+  const parse = (text: string) => parseKotlin(text, "/X.kt")
+
+  test("a name with a combining mark keeps it", () => {
+    const cls = parse("class A(val cafe\u0301: String) {\n  val størrelse = 1\n}").classes[0]
+    expect(cls.fields.map((f) => f.name)).toEqual(["cafe\u0301", "størrelse"])
+  })
+
+  test("a property whose type is not written yet doesn't take the next line as its type", () => {
+    const cls = parse("class Draft {\n  val name:\n  val age: Int\n}").classes[0]
+    expect(cls.fields.map((f) => `${f.name}:${f.type.raw}`)).toEqual(["name:Object", "age:Int"])
+  })
+
+  test("Spring's path attribute counts as the mapping's value", () => {
+    const text =
+      '@RequestMapping(path = ["/a", "/b"])\nclass C {\n  @GetMapping(path = ["/x"])\n  fun x() = "v"\n}'
+    const cls = parse(text).classes[0]
+    expect(cls.annotations[0].value).toBe("/a")
+    expect(cls.methods[0].annotations[0].value).toBe("/x")
+  })
+})
+
 describe("kotlin tokenizer", () => {
   const values = (text: string) => tokenizeKotlin(text).map((t) => t.value)
 
