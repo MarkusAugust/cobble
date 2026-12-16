@@ -9,8 +9,8 @@ import {
   open,
   openUntitled,
   ours,
-  pebbleDiagnostics,
   sleep,
+  validatedDiagnostics,
   waitFor,
 } from "./helpers"
 
@@ -64,9 +64,8 @@ describe("java and kotlin awareness", () => {
 
   it("discovers filters declared in Java and stops reporting them as unknown", async () => {
     const doc = await open("pages/typed.peb")
-    await sleep(800)
     assert.deepEqual(
-      pebbleDiagnostics(doc.uri).map((d) => d.code),
+      (await validatedDiagnostics(doc)).map((d) => d.code),
       [],
     )
     const items = ours(await completionsAt(doc, after(doc, "{{ price | ")))
