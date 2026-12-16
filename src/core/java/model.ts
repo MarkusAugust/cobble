@@ -66,7 +66,6 @@ const COLLECTIONS = new Set([
   "MutableSet",
   "MutableCollection",
   "MutableIterable",
-  "Sequence",
 ])
 const NO_PROPERTIES = new Set([
   "String",

@@ -115,8 +115,18 @@ export function maskJava(text: string): string {
         continue
       }
       i++
-      // A string or char ends at its line when it isn't closed: Java has no multi-line ones.
-      while (i < n && text[i] !== quote && text[i] !== "\n" && text[i] !== "\r") {
+      // A string or char ends at its line when it isn't closed: Java has none over several
+      // lines. A Kotlin `${…}` template may span lines, so the string goes on while one is open.
+      let template = 0
+      while (i < n && text[i] !== quote) {
+        if ((text[i] === "\n" || text[i] === "\r") && template === 0) break
+        if (quote === '"' && text[i] === "$" && text[i + 1] === "{") {
+          template++
+          out[i++] = "_"
+          out[i++] = "_"
+          continue
+        }
+        if (text[i] === "}" && template > 0) template--
         if (text[i] === "\\") {
           out[i++] = "_"
           if (i < n) out[i++] = "_"
