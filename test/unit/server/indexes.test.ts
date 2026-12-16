@@ -61,6 +61,19 @@ describe("Java and Kotlin index", () => {
     expect(await classNames(jvm)).toEqual(["A"])
   })
 
+  test("a batch with an edited and a new source finds the new one", async () => {
+    const fs = new NodeTemplateFileSystem()
+    fs.setWorkspaceFolders([folderUri(root)])
+    const known = join(root, "A.java")
+    writeFileSync(known, "class A {}")
+    const jvm = new JvmIndex(fs)
+    await jvm.getModel(["."])
+    const added = join(root, "B.java")
+    writeFileSync(added, "class B {}")
+    jvm.invalidate([known, added])
+    expect((await jvm.getModel(["."])).classNamed("B")?.name).toBe("B")
+  })
+
   test("folders with different source roots keep their own models", async () => {
     const fs = new CountingFileSystem()
     fs.setWorkspaceFolders([folderUri(root)])
@@ -133,5 +146,10 @@ describe("template index", () => {
     const index = new TemplateIndex(new NodeTemplateFileSystem(), documents)
     expect(codes(await index.analysisOf(file, []))).toEqual(["E002"])
     expect(codes(await index.analysisOf(file, ["mytag"]))).toEqual([])
+    // A new version of the document is analysed again.
+    TextDocument.update(doc, [{ text: "{% mytag2 %}" }], 2)
+    expect((await index.analysisOf(file, []))?.syntaxDiagnostics.map((d) => d.message)).toEqual([
+      "Unknown tag 'mytag2'",
+    ])
   })
 })
