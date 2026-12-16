@@ -237,6 +237,21 @@ describe("kotlin parser regressions", () => {
     expect(cls.fields[0].initializer).toBe("this@A.toString()")
   })
 
+  test("a template over several lines may hold no bracket, a lambda or a string", () => {
+    for (const template of [
+      '"n: ${\n      listOf(1).size\n    }"',
+      '"n: ${\n      listOf(1).joinToString { it.toString() }\n    }"',
+      '"n: ${\n      mapOf("k" to 1).size\n    }"',
+    ]) {
+      const file = parse(
+        `class K {\n  fun a() {\n    val label = ${template}\n  }\n  fun b() = 1\n  val c = 2\n}`,
+      )
+      expect(file.classes[0].methods.map((m) => m.name)).toEqual(["a", "b"])
+      expect(file.classes[0].fields.map((f) => f.name)).toEqual(["c"])
+      expect(file.topLevelFunctions).toEqual([])
+    }
+  })
+
   test("context receivers and lines that go on after an operator", () => {
     const text = [
       "class A {",
