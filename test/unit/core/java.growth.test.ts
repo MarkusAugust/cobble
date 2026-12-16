@@ -42,7 +42,7 @@ describe("Java parse time growth", () => {
     })
   }
 
-  test("masking strings stays linear on templates that never close", () => {
+  test("masking Kotlin strings stays linear on templates that never close", () => {
     const shapes = [
       (n: number) => 'val a = "${f(\n'.repeat(n),
       (n: number) => `${'val a = "${f(\n'.repeat(n)}}`,
@@ -54,7 +54,7 @@ describe("Java parse time growth", () => {
         let best = Number.POSITIVE_INFINITY
         for (let i = 0; i < 3; i++) {
           const started = performance.now()
-          maskJava(build(n))
+          maskJava(build(n), { kotlin: true })
           best = Math.min(best, performance.now() - started)
         }
         return best
