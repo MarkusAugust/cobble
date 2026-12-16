@@ -22,6 +22,12 @@ const SHAPES: Record<string, (n: number) => string> = {
   "cut strings on one line": (n) => '<p>{{ "a }}</p><a class="x">'.repeat(n),
   "escaped quotes that never close": (n) => '{{ \\"a }} '.repeat(n),
   "single-quoted strings that never close": (n) => "{% \\'a %} ".repeat(n),
+  // Strings inside interpolations that never close, from an adversarial review.
+  "never-closing string in an interpolation": (n) => "{{ \"a }} #{ \\'b ".repeat(n),
+  "one tag per line with an escaped quote": (n) => '#{{% -a\\" }}\n'.repeat(n),
+  "unclosed interpolation and string": (n) => '#{{") }}'.repeat(n),
+  "brace soup with strings": (n) => '}#{{{ "x }}'.repeat(n),
+  "nested never-closing strings": (n) => '{{ "a }} #{ "#{ \\"b '.repeat(n),
 }
 
 function fastest(text: string): number {

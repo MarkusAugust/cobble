@@ -1,4 +1,5 @@
 import type { Diagnostic } from "./diagnostics-codes"
+import { tagByName } from "./spec/tags"
 
 export type TokenKind =
   | "text"
@@ -79,6 +80,8 @@ const STRING_FOLLOWER = new RegExp(
 
 type State = "print" | "execute" | "interpolation"
 
+const NAME_AFTER_SPACE = /-?\s*([\p{L}_][\p{L}\p{N}_]*)/uy
+
 /**
  * How deeply expressions, statements and string interpolations may nest. Deeper input gets an
  * E008 diagnostic instead of a stack overflow, here and in every feature that walks the AST.
@@ -90,13 +93,28 @@ class Lexer {
   private pos = 0
   /** The close delimiter of the block being lexed, which an unterminated string stops at. */
   private blockClose = "}}"
+  /** True in a `{% %}` block whose tag isn't built in, where any word may follow a string. */
+  private customTag = false
   private stringDepth = 0
-  /** Quotes a string can open at and never close: see `scanString`. */
-  private readonly neverCloses = { '"': new Set<number>(), "'": new Set<number>() }
+  /**
+   * What earlier scans found out about strings that would open at a position: they run to the
+   * end of the text, or they close but get cut anyway. A later string opening there is cut
+   * without scanning it again, which keeps lexing linear. See `lexString`.
+   */
+  private readonly reachesEnd = { '"': new Set<number>(), "'": new Set<number>() }
+  private readonly cutAfterClose = { '"': new Set<number>(), "'": new Set<number>() }
+  /**
+   * Characters scanned for strings that were then cut and scanned again. Past the budget the
+   * lexer stops cutting and follows Pebble's rules, so lexing stays linear whatever the input.
+   */
+  private wasted = 0
+  private readonly budget: number
   readonly tokens: Token[] = []
   readonly diagnostics: Diagnostic[] = []
 
-  constructor(private readonly text: string) {}
+  constructor(private readonly text: string) {
+    this.budget = 2 * text.length + 10_000
+  }
 
   run(): LexResult {
     while (this.pos < this.text.length) {
@@ -228,6 +246,11 @@ class Lexer {
     this.push(openKind, this.text.slice(start, start + openLen), start, start + openLen, { trim })
     this.pos = start + openLen
     this.blockClose = state === "print" ? "}}" : "%}"
+    if (state === "execute") {
+      NAME_AFTER_SPACE.lastIndex = this.pos
+      const tag = NAME_AFTER_SPACE.exec(this.text)?.[1]
+      this.customTag = tag !== undefined && !tagByName.has(tag)
+    } else this.customTag = false
     const closed = this.lexExpressionTokens(state, this.tokens)
     if (!closed) {
       this.error(
@@ -338,17 +361,30 @@ class Lexer {
    * A string outside an interpolation that contains its block's close delimiter is therefore
    * lexed again and cut just before that delimiter when it never closes, or when the token after
    * its closing quote can't follow a string (like `x` in `{{ "a }}<b class="x">`). A valid
-   * template is never cut, and each string is lexed at most twice.
+   * template is never cut.
+   *
+   * Each string is scanned at most twice, and the second scans have a budget (see `wasted`).
+   * What a scan learns is remembered for the quotes it passed, so a later string opening at one
+   * of them is cut without scanning it to the end again.
    */
   private lexString(quote: '"' | "'"): Token {
     const start = this.pos
-    if (this.stringDepth === 0 && this.neverCloses[quote].has(start)) {
+    if (this.stringDepth > 0 || this.wasted > this.budget)
+      return this.scanString(quote, false).token
+    if (
+      this.reachesEnd[quote].has(start) ||
+      (!this.customTag && this.cutAfterClose[quote].has(start))
+    ) {
       return this.scanString(quote, true).token
     }
     const diagnostics = this.diagnostics.length
     const scanned = this.scanString(quote, false)
-    if (this.stringDepth > 0 || !scanned.sawClose) return scanned.token
-    if (!scanned.token.unterminated && this.canFollowString()) return scanned.token
+    if (!scanned.sawClose) return scanned.token
+    if (!scanned.token.unterminated) {
+      if (this.canFollowString()) return scanned.token
+      for (const q of scanned.escapedQuotes) this.cutAfterClose[quote].add(q)
+    }
+    this.wasted += this.pos - start
     this.pos = start
     this.diagnostics.length = diagnostics
     return this.scanString(quote, true).token
@@ -358,13 +394,17 @@ class Lexer {
    * Scans a string from its opening quote. With `cut`, a string outside an interpolation ends
    * before the first close delimiter of its block (and the delimiter's trim marker).
    */
-  private scanString(quote: '"' | "'", cut: boolean): { token: Token; sawClose: boolean } {
+  private scanString(
+    quote: '"' | "'",
+    cut: boolean,
+  ): { token: Token; sawClose: boolean; escapedQuotes: number[] } {
     const start = this.pos
     this.pos += 1
     const parts: StringPart[] = []
     let textStart = this.pos
     let raw = ""
     let sawClose = false
+    /** Quotes this string skipped as escapes: a string opening at one ends where this one does. */
     const escapedQuotes: number[] = []
     const flushText = () => {
       if (this.pos > textStart) {
@@ -396,7 +436,7 @@ class Lexer {
       if (ch === quote) {
         flushText()
         this.pos += 1
-        return { token: token(false), sawClose }
+        return { token: token(false), sawClose, escapedQuotes }
       }
       if (this.stringDepth === 0 && this.atBlockClose()) {
         if (cut) break
@@ -424,13 +464,13 @@ class Lexer {
       raw += ch
       this.pos += 1
     }
-    // Every later string that opens at one of these quotes would also run to the end of the text.
-    if (!cut && this.stringDepth === 0 && this.pos === this.text.length) {
-      for (const q of escapedQuotes) this.neverCloses[quote].add(q)
+    if (!cut && this.pos === this.text.length) {
+      this.reachesEnd[quote].add(start)
+      for (const q of escapedQuotes) this.reachesEnd[quote].add(q)
     }
     flushText()
     this.error("E001", `Unterminated string: expected ${quote}`, start, start + 1)
-    return { token: token(true), sawClose }
+    return { token: token(true), sawClose, escapedQuotes }
   }
 
   /** True at the block's close delimiter, or at the trim marker in front of it. */
@@ -441,6 +481,7 @@ class Lexer {
 
   /** True when the next token can follow a string literal in an expression or a tag. */
   private canFollowString(): boolean {
+    if (this.customTag) return true
     STRING_FOLLOWER.lastIndex = this.pos
     return STRING_FOLLOWER.test(this.text)
   }
