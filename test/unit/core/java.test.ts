@@ -159,3 +159,53 @@ public class ShopExtension extends AbstractExtension {
     }
   })
 })
+
+describe("parseJava on constructs that broke the regex parser", () => {
+  const only = (src: string) => parseJava(src, "/X.java").classes[0]
+
+  test("class annotations with array arguments are kept", () => {
+    const cls = only('@Controller @RequestMapping({"/x","/y"}) public class X {}')
+    expect(cls.annotations.map((a) => [a.name, a.value])).toEqual([
+      ["Controller", undefined],
+      ["RequestMapping", "/x"],
+    ])
+  })
+
+  test("fields with call and constructor initializers are kept", () => {
+    const cls = only(
+      "class X { private List<String> items = new ArrayList<>(); String name = compute(); }",
+    )
+    expect(cls.fields.map((f) => [f.name, f.type.raw, f.initializer])).toEqual([
+      ["items", "List<String>", "new ArrayList<>()"],
+      ["name", "String", "compute()"],
+    ])
+    expect(cls.methods).toEqual([])
+  })
+
+  test("an annotation with named arguments does not become the field", () => {
+    const cls = only("class X { @Size(min = 1, max = 2) private String name; }")
+    expect(cls.fields.map((f) => [f.name, f.type.name, f.annotations[0]?.name])).toEqual([
+      ["name", "String", "Size"],
+    ])
+  })
+
+  test("a generic method's type parameters are not part of its return type", () => {
+    const cls = only(
+      "class X { public <T extends Comparable<T>> List<Map<String, T>> getItems() { return null; } }",
+    )
+    expect(cls.methods[0].returnType.raw).toBe("List<Map<String, T>>")
+  })
+
+  test("enum constants, anonymous classes and lambdas don't become members", () => {
+    const cls = only(`enum Color {
+      RED("r"), GREEN("g") { @Override String x() { return ""; } };
+      private final String code;
+      private final Runnable r = () -> { run(); };
+      private final Comparator<String> c = new Comparator<String>() { public int compare(String a, String b) { return 0; } };
+      Color(String code) { this.code = code; }
+      public String getCode() { return code; }
+    }`)
+    expect(cls.fields.map((f) => f.name)).toEqual(["code", "r", "c"])
+    expect(cls.methods.map((m) => m.name)).toEqual(["<init>", "getCode"])
+  })
+})
