@@ -110,12 +110,25 @@ connection.onInitialize((params): InitializeResult => {
 })
 
 connection.onInitialized(() => {
+  // A rejected promise nobody handles would stop the server, so failures are logged instead.
   if (hasConfigurationCapability)
-    connection.client.register(DidChangeConfigurationNotification.type, undefined)
-  connection.workspace.onDidChangeWorkspaceFolders(async () => {
-    const folders = await connection.workspace.getWorkspaceFolders()
-    fs.setWorkspaceFolders((folders ?? []).map((f) => f.uri))
-    fs.invalidate()
+    connection.client
+      .register(DidChangeConfigurationNotification.type, undefined)
+      .catch((err) => connection.console.error(`configuration registration failed: ${err}`))
+  connection.workspace.onDidChangeWorkspaceFolders(() => {
+    connection.workspace
+      .getWorkspaceFolders()
+      .then((folders) => {
+        fs.setWorkspaceFolders((folders ?? []).map((f) => f.uri))
+        // Templates and Java or Kotlin sources in the added or removed folders.
+        fs.invalidate()
+        index.invalidate()
+        jvm.invalidate()
+        specCache.clear()
+        analysisCache.clear()
+        for (const doc of documents.all()) scheduleValidation(doc)
+      })
+      .catch((err) => connection.console.error(`workspace folder update failed: ${err}`))
   })
   connection.console.log("Pebble language server ready")
 })

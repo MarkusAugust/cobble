@@ -1,0 +1,97 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { pathToFileURL } from "node:url"
+import { TextDocuments } from "vscode-languageserver/node"
+import { TextDocument } from "vscode-languageserver-textdocument"
+import { NodeTemplateFileSystem } from "../../../src/server/fs"
+import { JvmIndex } from "../../../src/server/jvm"
+import { TemplateIndex } from "../../../src/server/templates"
+
+/** A file system on a temporary folder that counts directory listings. */
+class CountingFileSystem extends NodeTemplateFileSystem {
+  listings = 0
+  override async readDir(dirPath: string) {
+    this.listings++
+    return super.readDir(dirPath)
+  }
+}
+
+let root: string
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "cobble-"))
+})
+afterEach(() => rmSync(root, { recursive: true, force: true }))
+
+const folderUri = (dir: string) => pathToFileURL(dir).href
+
+describe("Java and Kotlin index", () => {
+  const classNames = async (jvm: JvmIndex) =>
+    (await jvm.getModel(["."])).classNamed("A") ? ["A"] : []
+
+  test("a changed source is parsed again without listing the folders again", async () => {
+    const fs = new CountingFileSystem()
+    fs.setWorkspaceFolders([folderUri(root)])
+    const file = join(root, "A.java")
+    writeFileSync(file, "class A { int x; }")
+    const jvm = new JvmIndex(fs)
+    await jvm.getModel(["."])
+    const listed = fs.listings
+    writeFileSync(file, "class A { int x; int y; }")
+    jvm.invalidate([file])
+    const model = await jvm.getModel(["."])
+    expect(model.classNamed("A")?.fields.map((f) => f.name)).toEqual(["x", "y"])
+    expect(fs.listings).toBe(listed)
+  })
+
+  test("a new source is found, so the folders are listed again", async () => {
+    const fs = new CountingFileSystem()
+    fs.setWorkspaceFolders([folderUri(root)])
+    const jvm = new JvmIndex(fs)
+    expect(await classNames(jvm)).toEqual([])
+    const file = join(root, "A.kt")
+    writeFileSync(file, "class A(val x: Int)")
+    jvm.invalidate([file])
+    expect(await classNames(jvm)).toEqual(["A"])
+  })
+
+  test("a new workspace folder is scanned even before any source changes", async () => {
+    const fs = new NodeTemplateFileSystem()
+    const jvm = new JvmIndex(fs)
+    writeFileSync(join(root, "A.java"), "class A {}")
+    expect(await classNames(jvm)).toEqual([])
+    fs.setWorkspaceFolders([folderUri(root)])
+    expect(await classNames(jvm)).toEqual(["A"])
+  })
+})
+
+describe("template index", () => {
+  const template = '{% mytag "x" %}'
+  const codes = (analysis: { syntaxDiagnostics: { code: string }[] } | null) =>
+    analysis?.syntaxDiagnostics.map((d) => d.code)
+
+  test("an analysis from disk follows the custom tags it is asked with", async () => {
+    const fs = new NodeTemplateFileSystem()
+    const file = join(root, "a.peb")
+    writeFileSync(file, template)
+    const index = new TemplateIndex(fs, new TextDocuments(TextDocument))
+    expect(codes(await index.analysisOf(file, []))).toEqual(["E002"])
+    expect(codes(await index.analysisOf(file, ["mytag"]))).toEqual([])
+    expect(codes(await index.analysisOf(file, []))).toEqual(["E002"])
+  })
+
+  test("an analysis of an open document follows the custom tags too", async () => {
+    const file = join(root, "b.peb")
+    const documents = new TextDocuments(TextDocument)
+    const doc = TextDocument.create(pathToFileURL(file).href, "pebble", 1, template)
+    // TextDocuments keeps its open documents in a private map.
+    ;(documents as unknown as { _syncedDocuments: Map<string, TextDocument> })._syncedDocuments.set(
+      doc.uri,
+      doc,
+    )
+    const index = new TemplateIndex(new NodeTemplateFileSystem(), documents)
+    expect(codes(await index.analysisOf(file, []))).toEqual(["E002"])
+    expect(codes(await index.analysisOf(file, ["mytag"]))).toEqual([])
+  })
+})

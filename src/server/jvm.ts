@@ -34,7 +34,8 @@ const MAX_FILES = 4000
  */
 export class JvmIndex {
   private readonly parsed = new Map<string, { text: string; file: JavaFile }>()
-  private model: JavaModel | undefined
+  /** The model, and the source roots and workspace folders it was built from. */
+  private model: { key: string; model: JavaModel } | undefined
   private listing: { key: string; files: Promise<string[]> } | undefined
   private viewCache = new Map<string, string | null>()
   /** Increments whenever sources change; part of the spec cache key. */
@@ -47,16 +48,22 @@ export class JvmIndex {
       this.parsed.clear()
       this.listing = undefined
     } else {
-      for (const p of changedPaths) this.parsed.delete(p)
+      // A path that was never parsed is a new file, so the folders have to be listed again.
+      // Edited and deleted files are known; a deleted one just fails to read next time.
       if (changedPaths.some((p) => !this.parsed.has(p))) this.listing = undefined
+      for (const p of changedPaths) this.parsed.delete(p)
     }
     this.model = undefined
     this.viewCache.clear()
     this.version++
   }
 
+  private keyOf(sourceRoots: string[]): string {
+    return JSON.stringify([sourceRoots, this.fs.workspaceFolders])
+  }
+
   async sourceFiles(sourceRoots: string[]): Promise<string[]> {
-    const key = JSON.stringify([sourceRoots, this.fs.workspaceFolders])
+    const key = this.keyOf(sourceRoots)
     if (!this.listing || this.listing.key !== key) {
       this.listing = { key, files: this.scan(sourceRoots) }
     }
@@ -82,7 +89,8 @@ export class JvmIndex {
   }
 
   async getModel(sourceRoots: string[]): Promise<JavaModel> {
-    if (this.model) return this.model
+    const key = this.keyOf(sourceRoots)
+    if (this.model?.key === key) return this.model.model
     const files: JavaFile[] = []
     for (const filePath of await this.sourceFiles(sourceRoots)) {
       let entry = this.parsed.get(filePath)
@@ -97,8 +105,9 @@ export class JvmIndex {
       }
       files.push(entry.file)
     }
-    this.model = new JavaModel(files)
-    return this.model
+    const model = new JavaModel(files)
+    this.model = { key, model }
+    return model
   }
 
   /** Source text of an indexed file (for converting offsets to positions). */

@@ -25,6 +25,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   report twice at the same place, such as `{{]`.
 - A syntax error at the very end of a file is placed at the end of the text instead of one
   character past it.
+- The quick fix that inserts a missing end tag uses the file's own line breaks, so it no longer
+  adds a lone `\n` to a file with `\r\n` line endings.
+- Changing `pebble.customTags` now reaches the other templates the language server has read,
+  so macros, blocks, references and rename across files see the new tags.
+- Adding or removing a workspace folder now picks up the templates and Java or Kotlin sources
+  in it straight away, instead of after the next change to a source file.
+- Saving a Java or Kotlin file no longer makes the language server list every source folder
+  again; it only does that when a file is added.
+- A failure while registering for settings changes or reading the workspace folders is logged
+  instead of stopping the language server.
 - Java sources are read with a small tokenizer instead of regular expressions, so controllers,
   model attributes and bean properties are found in more code:
   - class annotations with array arguments, such as `@RequestMapping({"/a", "/b"})`, are kept,
