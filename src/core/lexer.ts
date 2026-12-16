@@ -73,8 +73,18 @@ const SYMBOL_OPERATOR_RE = new RegExp(
 
 type State = "print" | "execute" | "interpolation"
 
+/**
+ * How deeply expressions, statements and string interpolations may nest. Deeper input gets an
+ * E008 diagnostic instead of a stack overflow, here and in every feature that walks the AST.
+ */
+export const MAX_NESTING_DEPTH = 500
+export const NESTING_MESSAGE = `Nested more than ${MAX_NESTING_DEPTH} levels deep`
+
 class Lexer {
   private pos = 0
+  /** The close delimiter of the block being lexed, which an unterminated string stops at. */
+  private blockClose = "}}"
+  private stringDepth = 0
   readonly tokens: Token[] = []
   readonly diagnostics: Diagnostic[] = []
 
@@ -209,6 +219,7 @@ class Lexer {
     const openLen = trim ? 3 : 2
     this.push(openKind, this.text.slice(start, start + openLen), start, start + openLen, { trim })
     this.pos = start + openLen
+    this.blockClose = state === "print" ? "}}" : "%}"
     const closed = this.lexExpressionTokens(state, this.tokens)
     if (!closed) {
       this.error(
@@ -303,19 +314,32 @@ class Lexer {
         out.push(this.lexString(ch))
         continue
       }
-      out.push({ kind: "unknown", value: ch, start: this.pos, end: this.pos + 1 })
-      this.error("E006", `Unexpected character '${ch}'`, this.pos, this.pos + 1)
-      this.pos += 1
+      // One code point, so a character outside the BMP is not split into its surrogate halves.
+      const unknown = String.fromCodePoint(current.codePointAt(0) as number)
+      const end = this.pos + unknown.length
+      out.push({ kind: "unknown", value: unknown, start: this.pos, end })
+      this.error("E006", `Unexpected character '${unknown}'`, this.pos, end)
+      this.pos = end
     }
     return false
   }
 
+  /**
+   * Lexes a string literal. Without a closing quote the string would run to the end of the text
+   * and swallow every tag after it. So when it passes the block's close delimiter and then reaches
+   * a line break or the end of the text, the quote was most likely never typed: the string ends
+   * just before that delimiter, and the block closes there.
+   */
   private lexString(quote: '"' | "'"): Token {
     const start = this.pos
     this.pos += 1
     const parts: StringPart[] = []
     let textStart = this.pos
     let raw = ""
+    /** The state to go back to if the string turns out to be cut at the close delimiter. */
+    let cut:
+      | { pos: number; raw: number; parts: number; textStart: number; diagnostics: number }
+      | undefined
     const flushText = () => {
       if (this.pos > textStart) {
         parts.push({
@@ -324,6 +348,26 @@ class Lexer {
           start: textStart,
           end: this.pos,
         })
+      }
+    }
+    const unterminated = (): Token => {
+      if (cut) {
+        this.pos = cut.pos
+        raw = raw.slice(0, cut.raw)
+        parts.length = cut.parts
+        textStart = cut.textStart
+        this.diagnostics.length = cut.diagnostics
+      }
+      flushText()
+      this.error("E001", `Unterminated string: expected ${quote}`, start, start + 1)
+      return {
+        kind: "string",
+        value: raw,
+        start,
+        end: this.pos,
+        quote,
+        unterminated: true,
+        ...(parts.some((p) => p.kind === "expr") ? { parts } : {}),
       }
     }
     while (this.pos < this.text.length) {
@@ -346,33 +390,40 @@ class Lexer {
           ...(hasInterpolation ? { parts } : {}),
         }
       }
+      if (cut === undefined && this.text.startsWith(this.blockClose, this.pos)) {
+        cut = {
+          pos: this.pos,
+          raw: raw.length,
+          parts: parts.length,
+          textStart,
+          diagnostics: this.diagnostics.length,
+        }
+      } else if (cut !== undefined && (ch === "\n" || ch === "\r")) {
+        return unterminated()
+      }
       if (quote === '"' && ch === "#" && this.text[this.pos + 1] === "{") {
-        flushText()
-        const exprStart = this.pos
-        this.pos += 2
-        const tokens: Token[] = []
-        const closed = this.lexExpressionTokens("interpolation", tokens)
-        if (closed) this.pos += 1
-        else this.error("E001", "Unclosed interpolation: expected '}'", exprStart, exprStart + 2)
-        parts.push({ kind: "expr", tokens, start: exprStart, end: this.pos })
-        textStart = this.pos
-        raw += this.text.slice(exprStart, this.pos)
-        continue
+        if (this.stringDepth < MAX_NESTING_DEPTH) {
+          flushText()
+          const exprStart = this.pos
+          this.pos += 2
+          const tokens: Token[] = []
+          this.stringDepth++
+          const closed = this.lexExpressionTokens("interpolation", tokens)
+          this.stringDepth--
+          if (closed) this.pos += 1
+          else this.error("E001", "Unclosed interpolation: expected '}'", exprStart, exprStart + 2)
+          parts.push({ kind: "expr", tokens, start: exprStart, end: this.pos })
+          textStart = this.pos
+          raw += this.text.slice(exprStart, this.pos)
+          continue
+        }
+        // Too deep to follow: report it and read `#{` as plain text.
+        this.error("E008", NESTING_MESSAGE, this.pos, this.pos + 2)
       }
       raw += ch
       this.pos += 1
     }
-    flushText()
-    this.error("E001", `Unterminated string: expected ${quote}`, start, start + 1)
-    return {
-      kind: "string",
-      value: raw,
-      start,
-      end: this.pos,
-      quote,
-      unterminated: true,
-      ...(parts.some((p) => p.kind === "expr") ? { parts } : {}),
-    }
+    return unterminated()
   }
 }
 

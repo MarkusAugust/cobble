@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Diagnostic E008 for expressions, tags or string interpolations nested more than 500 levels
+  deep.
+
+### Fixed
+- A string whose closing quote is missing no longer swallows the rest of the file. When it runs
+  past `}}` or `%}` and then reaches a line break, it ends at that delimiter, so the tags after
+  it keep their highlighting, completion and diagnostics.
+- Very deep nesting, such as thousands of `(` or `{% if %}` tags, no longer overflows the stack
+  in the language server and leaves the file without any features.
+- An emoji or other character outside the Basic Multilingual Plane in an expression is reported
+  as one unexpected character instead of two broken halves.
+- A syntax error at the very end of a file is placed at the end of the text instead of one
+  character past it.
+
 ## [1.0.3] - 2026-10-05
 
 ### Changed

@@ -1,0 +1,50 @@
+import { describe, expect, test } from "bun:test"
+import { analyze } from "../../../src/core"
+
+/**
+ * Parse time must grow roughly linearly with the input. The test compares the time for 10 times
+ * as much input with the time for the base size, instead of checking a fixed number of
+ * milliseconds, so a slow CI machine does not make it fail. Linear growth gives a ratio near 10;
+ * quadratic growth gives about 100.
+ */
+const MAX_RATIO = 30
+
+/** Each shape repeats one piece of template `n` times. */
+const SHAPES: Record<string, (n: number) => string> = {
+  "valid tags": (n) =>
+    `{% extends "base.peb" %}{% block content %}${'<li class="{{ item.cls | default(\'x\') }}">{% if item.ok and i is even %}{{ item.name | upper | abbreviate(3) }}{% else %}{{ "n/a #{i}" }}{% endif %}</li>\n'.repeat(n)}{% endblock %}`,
+  "unclosed prints": (n) => "{{ (".repeat(n),
+  "unterminated strings": (n) => '<p>{{ "a }}</p>\n'.repeat(n),
+  "one long string": (n) => `{{ "${"ab #{ c } ".repeat(n)}" }}`,
+  "unexpected characters": (n) => `{{ ${"$".repeat(n)} }}`,
+  "tags nested past the limit": (n) => "{% if a %}".repeat(n),
+  "long chain": (n) => `{{ a${" ~ b".repeat(n)} }}`,
+}
+
+function fastest(text: string): number {
+  let best = Number.POSITIVE_INFINITY
+  for (let i = 0; i < 3; i++) {
+    const started = performance.now()
+    analyze(text)
+    best = Math.min(best, performance.now() - started)
+  }
+  return best
+}
+
+/** Doubles the base size until it takes long enough to measure reliably. */
+function baseSize(build: (n: number) => string): number {
+  let n = 100
+  while (n < 200_000 && fastest(build(n)) < 2) n *= 2
+  return n
+}
+
+describe("parse time growth", () => {
+  for (const [shape, build] of Object.entries(SHAPES)) {
+    test(`${shape}: 10 times the input takes at most ${MAX_RATIO} times as long`, () => {
+      const n = baseSize(build)
+      const base = fastest(build(n))
+      const large = fastest(build(n * 10))
+      expect(large / base).toBeLessThan(MAX_RATIO)
+    })
+  }
+})
