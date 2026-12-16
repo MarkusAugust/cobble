@@ -440,6 +440,23 @@ describe("Unicode names and line endings", () => {
     expect(cls?.fields.map((f) => f.name)).toEqual(["x"])
   })
 
+  test("lone CR line breaks end comments and strings inside method bodies too", () => {
+    const text =
+      'package a;\r@Controller\rclass C {\r  @GetMapping("/x")\r  String x(Model model) {\r    // a comment\r    String broken = "never closed\r    model.addAttribute("user", new User());\r    return "view";\r  }\r}\r'
+    const model = new JavaModel([parseJava(text, "/C.java")])
+    expect(model.attributesForView("view").map((a) => a.name)).toEqual(["user"])
+    expect(tokenizeJava('a = "open\rb').map((t) => t.value)).toEqual(["a", "=", '"open', "b"])
+  })
+
+  test("a call to a non-ASCII getter takes the property's type", () => {
+    const text =
+      'package a;\n@Controller\nclass C {\n  @GetMapping("/x")\n  String x(Model model) {\n    Bruker b = new Bruker();\n    model.addAttribute("ærlig", b.getÆrlighet());\n    return "view";\n  }\n}\nclass Bruker {\n  public Boolean getÆrlighet() { return true; }\n}'
+    const model = new JavaModel([parseJava(text, "/C.java")])
+    expect(model.attributesForView("view").map((a) => `${a.name}:${a.type.name}`)).toEqual([
+      "ærlig:Boolean",
+    ])
+  })
+
   test("Spring's path attribute counts as the mapping's value", () => {
     const text =
       '@Controller\n@RequestMapping(path = {"/a", "/b"})\nclass C {\n  @GetMapping(path = "/x") String x() { return "v"; }\n}'

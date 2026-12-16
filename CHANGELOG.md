@@ -48,7 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Java names with combining marks, such as `café` written as `e` and an accent, keep the mark
   instead of losing it.
 - Getters whose property starts with a capital outside A–Z, such as `getÆrlighet()`, give the
-  bean property `ærlighet`.
+  bean property `ærlighet`, and variables, calls and constructors with such names are followed
+  when an attribute's type is worked out.
+- A string left unclosed in a Java method body ends at its line instead of hiding the rest of
+  the method from the attribute and view search.
 - A Java file with lone `\r` line breaks no longer turns into one long line comment after its
   first `//`.
 - Spring's `path` attribute, as in `@RequestMapping(path = {"/a", "/b"})`, counts as the mapping's

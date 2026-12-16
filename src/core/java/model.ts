@@ -437,9 +437,11 @@ export class JavaModel {
       }
       return out
     }
-    if (/^[A-Za-z_$][\w$]*$/.test(e)) {
+    if (/^[\p{L}_$][\p{L}\p{N}\p{M}_$]*$/u.test(e)) {
       const masked = maskJava(method.body)
-      const init = new RegExp(`\\b${e}\\s*(?::[^=\\n]+)?=\\s*`).exec(masked)
+      const init = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_$])${e}\\s*(?::[^=\\n]+)?=\\s*`, "u").exec(
+        masked,
+      )
       if (init) {
         const end = statementEnd(masked, init.index + init[0].length)
         out.push(
@@ -451,7 +453,7 @@ export class JavaModel {
         )
       }
       for (const m of masked.matchAll(
-        new RegExp(`\\b${e}\\s*\\[\\s*"(_*)"\\s*\\]\\s*=\\s*`, "g"),
+        new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_$])${e}\\s*\\[\\s*"(_*)"\\s*\\]\\s*=\\s*`, "gu"),
       )) {
         const q = m.index + m[0].indexOf('"') + 1
         const name = method.body.slice(q, q + m[1].length)
@@ -463,7 +465,9 @@ export class JavaModel {
             parseType("Object"),
         })
       }
-      for (const m of masked.matchAll(new RegExp(`\\b${e}\\.put\\s*\\(`, "g"))) {
+      for (const m of masked.matchAll(
+        new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_$])${e}\\.put\\s*\\(`, "gu"),
+      )) {
         const argsStart = m.index + m[0].length
         const argsEnd = closingParen(masked, argsStart - 1)
         if (argsEnd === -1) continue
@@ -610,9 +614,9 @@ export class JavaModel {
     if (/^-?\d+L$/.test(e)) return parseType("Long")
     if (/^-?\d+$/.test(e)) return parseType("Integer")
     if (/^-?\d*\.\d+/.test(e)) return parseType("Double")
-    const ctor = /^new\s+([\w.<>, ]+?)\s*[\[(]/.exec(e)
+    const ctor = /^new\s+([\p{L}\p{N}\p{M}_$.<>, ]+?)\s*[[(]/u.exec(e)
     if (ctor) return parseType(ctor[1].replace(/<>$/, ""))
-    const ktCtor = /^([A-Z][\w.]*(?:<[^>]*>)?)\s*\(/.exec(e)
+    const ktCtor = /^(\p{Lu}[\p{L}\p{N}\p{M}_.]*(?:<[^>]*>)?)\s*\(/u.exec(e)
     if (ktCtor && this.classNamed(ktCtor[1].replace(/<.*$/, ""))) return parseType(ktCtor[1])
     const ktFactory =
       /^(listOf|mutableListOf|arrayListOf|setOf|mutableSetOf)\s*\(([\s\S]*)\)$/.exec(e)
@@ -666,14 +670,14 @@ export class JavaModel {
         return baseType.args[0]
       return undefined
     }
-    const member = /^([\s\S]+?)\.([A-Za-z_$][\w$]*)$/.exec(e)
+    const member = /^([\s\S]+?)\.([\p{L}_$][\p{L}\p{N}\p{M}_$]*)$/u.exec(e)
     if (member) {
       const baseType = this.inferType(member[1], cls, method, depth + 1)
       return baseType
         ? this.propertiesOf(baseType).find((p) => p.name === member[2])?.type
         : undefined
     }
-    if (/^[A-Za-z_$][\w$]*$/.test(e)) {
+    if (/^[\p{L}_$][\p{L}\p{N}\p{M}_$]*$/u.test(e)) {
       if (e === "this") return parseType(cls.name)
       const param = method.params.find((p) => p.name === e)
       if (param) return param.type
@@ -695,7 +699,7 @@ export class JavaModel {
   ): JavaType | undefined {
     const masked = maskJava(method.body)
     // Kotlin: val name: Type = … / val name = expr
-    const kt = new RegExp(`\\b(?:val|var)\\s+${name}\\s*(?::\\s*([^=\\n]+?))?\\s*=\\s*`).exec(
+    const kt = new RegExp(`\\b(?:val|var)\\s+${name}\\s*(?::\\s*([^=\\n]+?))?\\s*=\\s*`, "u").exec(
       masked,
     )
     if (kt) {
@@ -704,8 +708,8 @@ export class JavaModel {
       return this.inferType(method.body.slice(kt.index + kt[0].length, end), cls, method, depth + 1)
     }
     const re = new RegExp(
-      `(?:^|[;{}(\\s])(?:final\\s+)?([A-Za-z_$][\\w$<>,.\\[\\] ?]*?)\\s+${name}\\s*(=|:|;)`,
-      "g",
+      `(?:^|[;{}(\\s])(?:final\\s+)?([\\p{L}_$][\\p{L}\\p{N}\\p{M}_$<>,.\\[\\] ?]*?)\\s+${name}\\s*(=|:|;)`,
+      "gu",
     )
     for (const m of masked.matchAll(re)) {
       const typeText = m[1].trim()
@@ -741,7 +745,9 @@ export class JavaModel {
               : undefined
       if (!k) continue
       const masked = maskJava(m.body)
-      for (const r of masked.matchAll(/\.put\s*\(\s*"(_*)"\s*,\s*new\s+([A-Za-z_$][\w$.]*)/g)) {
+      for (const r of masked.matchAll(
+        /\.put\s*\(\s*"(_*)"\s*,\s*new\s+([\p{L}_$][\p{L}\p{N}\p{M}_$.]*)/gu,
+      )) {
         const name = m.body.slice(
           r.index + r[0].indexOf('"') + 1,
           r.index + r[0].indexOf('"') + 1 + r[1].length,
@@ -759,7 +765,7 @@ export class JavaModel {
         )
         for (let i = 0; i + 1 < entries.length; i += 2) {
           const nameLit = /^"([^"]*)"$/.exec(entries[i])
-          const ctor = /new\s+([A-Za-z_$][\w$.]*)/.exec(entries[i + 1])
+          const ctor = /new\s+([\p{L}_$][\p{L}\p{N}\p{M}_$.]*)/u.exec(entries[i + 1])
           if (nameLit && ctor)
             registrations.set(`${k}:${nameLit[1]}`, {
               kind: k,
@@ -860,7 +866,7 @@ function splitCall(e: string): { base: string; name: string; args: string } | nu
   }
   if (open <= 0) return null
   const prefix = e.slice(0, open).trimEnd()
-  const m = /^([\s\S]+?)\.([A-Za-z_$][\w$]*)$/.exec(prefix)
+  const m = /^([\s\S]+?)\.([\p{L}_$][\p{L}\p{N}\p{M}_$]*)$/u.exec(prefix)
   if (!m) return null
   return { base: m[1], name: m[2], args: e.slice(open + 1, -1) }
 }
