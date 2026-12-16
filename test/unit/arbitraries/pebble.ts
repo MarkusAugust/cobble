@@ -296,6 +296,8 @@ export const { body } = fc.letrec<{ body: GeneratedNode[]; node: GeneratedNode }
         "Embed",
       ),
       node(tag(fc.constant("flush")), "Flush"),
+      // A custom tag (declared as `mytag` by the tests) may take a string and then any word.
+      node(tag(fc.tuple(stringLiteral, name).map(([str, n]) => `mytag ${str} ${n}`)), "Unknown"),
     ),
   }
 })
@@ -326,7 +328,7 @@ const SOUP = [
 
 /** Random pieces of Pebble and HTML syntax, almost always invalid. */
 export const soup = fc
-  .array(fc.constantFrom(...SOUP), { maxLength: 60 })
+  .array(fc.constantFrom(...SOUP), { maxLength: 60, size: "max" })
   .map((pieces) => pieces.join(""))
 
 /**

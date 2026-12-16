@@ -219,6 +219,15 @@ describe("lexer", () => {
     }
   })
 
+  test("recovery keeps working on long runs of strings that never close", () => {
+    // What earlier scans learned lets each later string be cut without scanning to the end,
+    // so the budget for repeated scans is never used up and every string is still cut.
+    const n = 3000
+    const e001 = (text: string) => lex(text).diagnostics.filter((d) => d.code === "E001").length
+    expect(e001('{{ \\"a }} '.repeat(n))).toBe(n)
+    expect(e001(`${'{{ \\"a }} '.repeat(n)}"y`)).toBe(n)
+  })
+
   test("a custom tag may take a string followed by a word", () => {
     expect(lex('{% mytag "a%}" foo %}').diagnostics).toEqual([])
     expect(lex('{% mytag "a%}" foo %}').tokens[2]).toMatchObject({ kind: "string", value: "a%}" })

@@ -90,7 +90,8 @@ describe("expressions", () => {
     expect(codes("{{ (a }}")).toEqual(["E006"])
     expect(codes("{{ (a }} {{ b }}")).toEqual(["E006"])
     expect(codes("{% set m = {'a': 1 %} {{ b }}")).toEqual(["E006"])
-    expect(codes("{{ a) }}")).toEqual(["E006", "E006"])
+    // The lexer and the parser both flag the stray `)`; it is reported once.
+    expect(codes("{{ a) }}")).toEqual(["E006"])
     expect(codes("{{ 'x' | }}")).toEqual(["E006"])
     expect(codes("{{ x is }}")).toEqual(["E006"])
     expect(codes('{{ "#{ }" }}')).toEqual(["E006"])
