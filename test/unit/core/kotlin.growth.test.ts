@@ -65,5 +65,10 @@ describe("Kotlin parse time growth", () => {
     expect(types.classes[0].fields[0].name).toBe("a")
     const functions = parseKotlin(`class C(val f: ${"(".repeat(depth)}`, "/X.kt")
     expect(functions.classes[0].name).toBe("C")
+    const raw = parseKotlin(
+      `val a = ${'"""${'.repeat(depth)}x${'}"""'.repeat(depth)}\nclass D`,
+      "/X.kt",
+    )
+    expect(raw.classes.map((c) => c.name)).toEqual(["D"])
   })
 })
