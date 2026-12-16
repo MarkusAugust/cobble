@@ -1,3 +1,5 @@
+import { type JavaToken, matchBrackets, tokenizeJava } from "./tokens"
+
 /**
  * A deliberately small Java "parser": enough structure (types, members, annotations, method
  * bodies, string literals) to find Spring controllers, model attributes, getters and Pebble
@@ -215,15 +217,6 @@ const MODIFIERS = new Set([
   "non-sealed",
 ])
 
-function splitModifiers(pre: string): { annotations: string; modifiers: string[]; rest: string } {
-  const withoutAnnotations = pre.replace(ANNOTATION, " ")
-  const tokens = withoutAnnotations.trim().split(/\s+/).filter(Boolean)
-  const modifiers: string[] = []
-  let i = 0
-  while (i < tokens.length && MODIFIERS.has(tokens[i])) modifiers.push(tokens[i++])
-  return { annotations: pre, modifiers, rest: tokens.slice(i).join(" ") }
-}
-
 /** Like splitTopLevel, but also returns where each part starts in the input. */
 export function splitTopLevelWithOffsets(
   text: string,
@@ -247,241 +240,562 @@ export function splitTopLevelWithOffsets(
   return parts
 }
 
-function parseParams(masked: string, original: string): JavaParam[] {
-  return splitTopLevelWithOffsets(masked).map((part) => {
-    const originalPart = original.slice(part.offset, part.offset + part.text.length)
-    const annotations = parseAnnotations(part.text, originalPart)
-    const withoutAnnotations = part.text
-      .replace(ANNOTATION, " ")
-      .replace(/\bfinal\s+/g, "")
-      .trim()
-    const m = /^([\s\S]+?)\s+([A-Za-z_$][\w$]*)$/.exec(withoutAnnotations)
-    if (!m) return { name: withoutAnnotations, type: parseType("Object"), annotations }
-    return { name: m[2], type: parseType(m[1]), annotations }
-  })
-}
-
-const TYPE_DECL = /\b(class|interface|record|enum)\s+([A-Za-z_$][\w$]*)/g
-
 /** Parses one Java source file. */
 export function parseJava(text: string, filePath: string): JavaFile {
-  const masked = maskJava(text)
-  const pkg = /^\s*package\s+([\w.]+)\s*;/m.exec(masked)?.[1] ?? ""
-  const imports = [...masked.matchAll(/^\s*import\s+(?:static\s+)?([\w.*]+)\s*;/gm)].map(
-    (m) => m[1],
-  )
-  const file: JavaFile = { filePath, package: pkg, imports, classes: [] }
-  parseTypeDeclarations(text, masked, 0, masked.length, pkg, file, filePath)
-  return file
+  return new DeclarationParser(text, filePath).parseFile()
 }
 
-function parseTypeDeclarations(
-  text: string,
-  masked: string,
-  from: number,
-  to: number,
-  prefix: string,
-  file: JavaFile,
-  filePath: string,
-) {
-  const region = masked.slice(from, to)
-  TYPE_DECL.lastIndex = 0
-  let m: RegExpExecArray | null
-  const consumedUntil: number[] = []
-  while ((m = TYPE_DECL.exec(region)) !== null) {
-    const declStart = from + m.index
-    if (consumedUntil.some((end) => declStart < end)) continue
-    // `record` is contextual: skip `record` used as an identifier (e.g. `record.get()`).
-    if (m[1] === "record" && /[\w.]$/.test(masked.slice(Math.max(0, declStart - 1), declStart)))
-      continue
-    const kind = m[1] as JavaClass["kind"]
-    const name = m[2]
-    const nameOffset = declStart + m[0].indexOf(name)
-    const open = masked.indexOf("{", declStart)
-    if (open === -1) break
-    const close = matchBrace(masked, open)
-    if (close === -1) break
-    consumedUntil.push(close + 1)
-    const header = masked.slice(nameOffset + name.length, open)
-    const headerOriginal = text.slice(nameOffset + name.length, open)
-    // annotations + modifiers precede the keyword, after the previous `;`, `{` or `}`
-    const preStart =
-      Math.max(
-        masked.lastIndexOf(";", declStart),
-        masked.lastIndexOf("{", declStart),
-        masked.lastIndexOf("}", declStart),
-      ) + 1
-    const pre = masked.slice(preStart, declStart)
-    const { modifiers } = splitModifiers(pre)
-    const annotations = parseAnnotations(pre, text.slice(preStart, declStart))
-    let recordComponents: JavaParam[] = []
-    let rest = header
-    let restOriginal = headerOriginal
-    if (kind === "record") {
-      const paren = header.indexOf("(")
-      const endParen = header.indexOf(")", paren)
-      if (paren !== -1 && endParen !== -1) {
-        recordComponents = parseParams(
-          header.slice(paren + 1, endParen),
-          headerOriginal.slice(paren + 1, endParen),
-        )
-        rest = header.slice(endParen + 1)
-        restOriginal = headerOriginal.slice(endParen + 1)
+const TYPE_KEYWORDS = new Set(["class", "interface", "enum"])
+const MAX_TYPE_DEPTH = 100
+const MAX_CLASS_DEPTH = 200
+const NOT_A_TYPE = new Set(["return", "throw", "new", "else", "case", "assert", "yield"])
+
+/**
+ * Reads the declarations of a Java file from its tokens: types with their annotations,
+ * modifiers and supertypes, and their fields, methods and nested types. Method bodies and
+ * initializers are skipped as balanced brackets. It never throws: anything it does not
+ * understand is skipped up to the next `;` or block.
+ */
+class DeclarationParser {
+  private readonly tokens: JavaToken[]
+  private readonly match: Int32Array
+  private i = 0
+  /** Tokens at or after `limit` are treated as the end of the input. */
+  private limit: number
+  private readonly file: JavaFile
+  /** Nesting of type arguments and of classes; past the limits they are skipped, not followed. */
+  private typeDepth = 0
+  private classDepth = 0
+
+  constructor(
+    private readonly text: string,
+    private readonly filePath: string,
+  ) {
+    this.tokens = tokenizeJava(text)
+    this.match = matchBrackets(this.tokens)
+    this.limit = this.tokens.length
+    this.file = { filePath, package: "", imports: [], classes: [] }
+  }
+
+  // ----- token helpers -----
+
+  private peek(offset = 0): JavaToken | undefined {
+    const at = this.i + offset
+    return at < this.limit ? this.tokens[at] : undefined
+  }
+
+  private isPunct(value: string, offset = 0): boolean {
+    const t = this.peek(offset)
+    return t?.kind === "punct" && t.value === value
+  }
+
+  private isIdent(value?: string, offset = 0): boolean {
+    const t = this.peek(offset)
+    return t?.kind === "ident" && (value === undefined || t.value === value)
+  }
+
+  /** Index of the token after the bracket opened at `open`. */
+  private after(open: number): number {
+    return Math.min(this.match[open] + 1, this.tokens.length)
+  }
+
+  /** Index after the `>` closing the `<` at `open`, or `open + 1` when it isn't closed nearby. */
+  private afterAngle(open: number): number {
+    let depth = 0
+    for (let k = open; k < this.limit; k++) {
+      const t = this.tokens[k]
+      if (t.kind !== "punct") continue
+      if (t.value === "<") depth++
+      else if (t.value === ">" && --depth === 0) return k + 1
+      else if (t.value === "(" || t.value === "[") k = this.match[k]
+      else if (t.value === ";" || t.value === "{" || t.value === "}") break
+    }
+    return open + 1
+  }
+
+  /** A dotted name like `java.util.List`; empty when there is no name here. */
+  private qualifiedName(): string {
+    const parts: string[] = []
+    while (this.isIdent()) {
+      parts.push((this.peek() as JavaToken).value)
+      this.i++
+      if (this.isPunct(".") && this.isIdent(undefined, 1)) this.i++
+      else break
+    }
+    return parts.join(".")
+  }
+
+  /** Skips to the end of the current member: past the next `;`, or past a block. */
+  private skipMember() {
+    while (this.i < this.limit) {
+      const t = this.tokens[this.i]
+      if (t.kind === "punct" && t.value === ";") {
+        this.i++
+        return
+      }
+      if (t.kind === "punct" && t.value === "{") {
+        this.i = this.after(this.i)
+        return
+      }
+      if (t.kind === "punct" && t.value === "}") return
+      this.i =
+        t.kind === "punct" && (t.value === "(" || t.value === "[") ? this.after(this.i) : this.i + 1
+    }
+  }
+
+  // ----- file -----
+
+  parseFile(): JavaFile {
+    if (this.isIdent("package")) {
+      this.i++
+      this.file.package = this.qualifiedName()
+      this.skipMember()
+    }
+    while (this.isIdent("import")) {
+      this.i++
+      if (this.isIdent("static")) this.i++
+      let name = this.qualifiedName()
+      if (this.isPunct(".") && this.isPunct("*", 1)) {
+        name += ".*"
+        this.i += 2
+      }
+      this.file.imports.push(name)
+      this.skipMember()
+    }
+    while (this.i < this.limit) {
+      const start = this.i
+      const head = this.readHead()
+      const kind = this.typeKeyword()
+      if (kind) this.parseTypeDeclaration(kind, head, this.file.package)
+      else if (this.i === start) this.i++
+    }
+    return this.file
+  }
+
+  // ----- annotations and modifiers -----
+
+  private readHead(): Head {
+    const annotations: JavaAnnotation[] = []
+    const modifiers: string[] = []
+    for (;;) {
+      if (this.isPunct("@") && !this.isIdent("interface", 1)) {
+        annotations.push(this.readAnnotation())
+      } else if (this.isIdent("non") && this.isPunct("-", 1) && this.isIdent("sealed", 2)) {
+        modifiers.push("non-sealed")
+        this.i += 3
+      } else if (this.isIdent() && MODIFIERS.has((this.peek() as JavaToken).value)) {
+        // `default` starts a member only in an interface; in a switch it can't appear here.
+        modifiers.push((this.peek() as JavaToken).value)
+        this.i++
+      } else return { annotations, modifiers }
+    }
+  }
+
+  private readAnnotation(): JavaAnnotation {
+    const at = this.peek() as JavaToken
+    this.i++
+    const qualified = this.qualifiedName()
+    const name = qualified.split(".").pop() ?? qualified
+    let end = this.tokens[this.i - 1].end
+    let value: string | undefined
+    if (this.isPunct("(")) {
+      const open = this.i
+      const close = this.match[open]
+      value = this.annotationValue(open + 1, Math.min(close, this.limit))
+      this.i = this.after(open)
+      end = this.tokens[Math.min(close, this.tokens.length - 1)].end
+    }
+    return { name, value, raw: this.text.slice(at.start, end) }
+  }
+
+  /** The first string argument, or the string given to `value =` (also inside `{…}`). */
+  private annotationValue(from: number, to: number): string | undefined {
+    const stringAt = (k: number): string | undefined => {
+      let t = this.tokens[k]
+      if (t?.kind === "punct" && t.value === "{") t = this.tokens[k + 1]
+      return t?.kind === "string" && k < to ? this.unquote(t) : undefined
+    }
+    const first = stringAt(from)
+    if (first !== undefined) return first
+    for (let k = from; k < to; k++) {
+      const t = this.tokens[k]
+      if (t.kind === "punct" && (t.value === "(" || t.value === "[" || t.value === "{")) {
+        k = this.match[k]
+        continue
+      }
+      const next = this.tokens[k + 1]
+      if (
+        t.kind === "ident" &&
+        t.value === "value" &&
+        next?.kind === "punct" &&
+        next.value === "="
+      ) {
+        return stringAt(k + 2)
       }
     }
-    void restOriginal
-    const ext = /\bextends\s+([\s\S]*?)(?=\bimplements\b|\bpermits\b|$)/.exec(rest)
-    const impl = /\bimplements\s+([\s\S]*?)(?=\bextends\b|\bpermits\b|$)/.exec(rest)
-    const superTypes = ext ? splitTopLevel(ext[1]).map(parseType) : []
+    return undefined
+  }
+
+  private unquote(t: JavaToken): string {
+    const quotes = t.value.startsWith('"""') ? 3 : 1
+    const closed = t.value.length >= 2 * quotes && t.value.endsWith(t.value.slice(0, quotes))
+    return t.value.slice(quotes, closed ? -quotes : undefined)
+  }
+
+  // ----- types -----
+
+  /** The kind of type declaration starting here, consuming its keyword. */
+  private typeKeyword(): JavaClass["kind"] | undefined {
+    if (this.isPunct("@") && this.isIdent("interface", 1)) {
+      this.i += 2
+      return "interface"
+    }
+    const t = this.peek()
+    if (t?.kind !== "ident") return undefined
+    if (TYPE_KEYWORDS.has(t.value)) {
+      this.i++
+      return t.value as JavaClass["kind"]
+    }
+    // `record` is contextual: `record Name(` or `record Name<`.
+    if (
+      t.value === "record" &&
+      this.isIdent(undefined, 1) &&
+      (this.isPunct("(", 2) || this.isPunct("<", 2))
+    ) {
+      this.i++
+      return "record"
+    }
+    return undefined
+  }
+
+  /** Parses a type declaration after its keyword, with its body and nested types. */
+  private parseTypeDeclaration(kind: JavaClass["kind"], head: Head, prefix: string) {
+    const nameToken = this.peek()
+    if (nameToken?.kind !== "ident") return
+    this.i++
+    const name = nameToken.value
+    if (this.isPunct("<")) this.i = this.afterAngle(this.i)
+    let recordComponents: JavaParam[] = []
+    if (kind === "record" && this.isPunct("(")) {
+      recordComponents = this.parseParams(this.i + 1, this.match[this.i])
+      this.i = this.after(this.i)
+    }
+    let extendsList: JavaType[] = []
+    let implementsList: JavaType[] = []
+    while (this.i < this.limit && !this.isPunct("{") && !this.isPunct(";")) {
+      if (this.isIdent("extends")) {
+        this.i++
+        extendsList = this.typeList()
+      } else if (this.isIdent("implements")) {
+        this.i++
+        implementsList = this.typeList()
+      } else this.i++
+    }
     const cls: JavaClass = {
       name,
       fqn: prefix ? `${prefix}.${name}` : name,
       kind,
-      annotations,
-      modifiers,
-      superclass: kind === "interface" ? undefined : superTypes[0],
-      interfaces:
-        kind === "interface" ? superTypes : impl ? splitTopLevel(impl[1]).map(parseType) : [],
+      annotations: head.annotations,
+      modifiers: head.modifiers,
+      superclass: kind === "interface" ? undefined : extendsList[0],
+      interfaces: kind === "interface" ? extendsList : implementsList,
       fields: [],
       methods: [],
       recordComponents,
-      nameOffset,
-      filePath,
+      nameOffset: nameToken.start,
+      filePath: this.filePath,
     }
-    file.classes.push(cls)
-    parseMembers(text, masked, open + 1, close, cls, file, filePath)
+    this.file.classes.push(cls)
+    if (!this.isPunct("{")) return
+    const open = this.i
+    const close = this.match[open]
+    const limit = this.limit
+    this.limit = Math.min(close, limit)
+    this.i = open + 1
+    this.parseBody(cls)
+    this.limit = limit
+    this.i = this.after(open)
   }
-}
 
-function parseMembers(
-  text: string,
-  masked: string,
-  from: number,
-  to: number,
-  cls: JavaClass,
-  file: JavaFile,
-  filePath: string,
-) {
-  let i = from
-  let segmentStart = from
-  let parenDepth = 0
-  while (i < to) {
-    const ch = masked[i]
-    if (ch === "(") parenDepth++
-    else if (ch === ")") parenDepth--
-    else if (ch === "{") {
-      const close = matchBrace(masked, i)
-      if (close === -1) break
-      const head = masked.slice(segmentStart, i)
-      if (parenDepth === 0 && !/\b(class|interface|record|enum)\s+[A-Za-z_$][\w$]*/.test(head)) {
-        const method = parseMethodHead(text, masked, segmentStart, i, cls)
-        if (method) {
-          method.body = text.slice(i + 1, close)
-          method.bodyOffset = i + 1
-          cls.methods.push(method)
-        }
-      } else if (parenDepth === 0) {
-        // nested type: parse it with the outer fqn as prefix
-        parseTypeDeclarations(text, masked, segmentStart, close + 1, cls.fqn, file, filePath)
+  private typeList(): JavaType[] {
+    const list: JavaType[] = []
+    for (;;) {
+      const type = this.readType()
+      if (type) list.push(type)
+      if (!this.isPunct(",")) return list
+      this.i++
+    }
+  }
+
+  /** A type such as `final @Nonnull Map<String, List<? extends Item>>[]`, or null. */
+  private readType(): JavaType | null {
+    if (this.typeDepth >= MAX_TYPE_DEPTH) return null
+    this.typeDepth++
+    try {
+      return this.readTypeInner()
+    } finally {
+      this.typeDepth--
+    }
+  }
+
+  private readTypeInner(): JavaType | null {
+    while (this.isPunct("@") || this.isIdent("final")) {
+      if (this.isPunct("@")) this.readAnnotation()
+      else this.i++
+    }
+    if (this.isPunct("?")) {
+      this.i++
+      if (this.isIdent("extends") || this.isIdent("super")) {
+        const keyword = (this.peek() as JavaToken).value
+        this.i++
+        const bound = this.readType()
+        if (bound) return { ...bound, raw: `? ${keyword} ${bound.raw}` }
       }
-      i = close + 1
-      segmentStart = i
-      parenDepth = 0
-      continue
-    } else if (ch === ";" && parenDepth === 0) {
-      const head = masked.slice(segmentStart, i)
-      if (/\(/.test(head) && /\)\s*(throws[\w., ]+)?$/.test(head.trim())) {
-        const method = parseMethodHead(text, masked, segmentStart, i, cls)
-        if (method) cls.methods.push(method)
+      return { raw: "?", name: "Object", args: [] }
+    }
+    const qualified = this.qualifiedName()
+    if (!qualified) return null
+    const args: JavaType[] = []
+    let diamond = false
+    if (this.isPunct("<")) {
+      this.i++
+      if (this.isPunct(">")) {
+        diamond = true
+        this.i++
       } else {
-        const field = parseFieldHead(text, masked, segmentStart, i)
-        if (field) cls.fields.push(field)
+        for (;;) {
+          const arg = this.readType()
+          if (!arg) break
+          args.push(arg)
+          if (this.isPunct(",")) this.i++
+          else break
+        }
+        if (this.isPunct(">")) this.i++
       }
-      i++
-      segmentStart = i
-      continue
     }
-    i++
+    const generics =
+      args.length > 0 ? `<${args.map((a) => a.raw).join(", ")}>` : diamond ? "<>" : ""
+    let type: JavaType = {
+      raw: qualified + generics,
+      name: qualified.split(".").pop() ?? qualified,
+      args,
+    }
+    while (this.isPunct("[") && this.isPunct("]", 1)) {
+      this.i += 2
+      type = arrayOf(type)
+    }
+    return type
+  }
+
+  /** Parameters between the tokens `from` and `to`, split at top-level commas. */
+  private parseParams(from: number, to: number): JavaParam[] {
+    const params: JavaParam[] = []
+    const saved = { i: this.i, limit: this.limit }
+    let start = from
+    let depth = 0
+    for (let k = from; k <= to; k++) {
+      const t = this.tokens[k]
+      if (k < to && t.kind === "punct") {
+        if (t.value === "(" || t.value === "[" || t.value === "{") k = this.match[k]
+        else if (t.value === "<") depth++
+        else if (t.value === ">") depth--
+        if (!(t.value === "," && depth === 0)) continue
+      } else if (k < to) continue
+      if (k > start) params.push(this.parseParam(start, k))
+      start = k + 1
+    }
+    this.i = saved.i
+    this.limit = saved.limit
+    return params
+  }
+
+  private parseParam(from: number, to: number): JavaParam {
+    this.i = from
+    this.limit = to
+    const { annotations } = this.readHead()
+    let type = this.readType()
+    if (type && this.isPunct("...")) {
+      this.i++
+      type = arrayOf(type)
+    }
+    const name = this.isIdent() ? (this.peek() as JavaToken).value : undefined
+    if (!type || name === undefined) {
+      const text = this.text.slice(this.tokens[from].start, this.tokens[to - 1].end)
+      return { name: text, type: parseType("Object"), annotations }
+    }
+    this.i++
+    while (this.isPunct("[") && this.isPunct("]", 1)) {
+      this.i += 2
+      type = arrayOf(type)
+    }
+    return { name, type, annotations }
+  }
+
+  // ----- members -----
+
+  private parseBody(cls: JavaClass) {
+    if (cls.kind === "enum") this.skipEnumConstants()
+    while (this.i < this.limit) {
+      const start = this.i
+      if (this.isPunct(";")) {
+        this.i++
+        continue
+      }
+      // instance or static initializer
+      if (this.isPunct("{") || (this.isIdent("static") && this.isPunct("{", 1))) {
+        this.i = this.after(this.isPunct("{") ? this.i : this.i + 1)
+        continue
+      }
+      const head = this.readHead()
+      const kind = this.typeKeyword()
+      if (kind && this.classDepth >= MAX_CLASS_DEPTH) this.skipMember()
+      else if (kind) {
+        this.classDepth++
+        this.parseTypeDeclaration(kind, head, cls.fqn)
+        this.classDepth--
+      }
+      if (kind) continue
+      if (this.isPunct("<")) this.i = this.afterAngle(this.i)
+      if (this.isIdent(cls.name) && this.isPunct("(", 1)) {
+        this.parseMethod(cls, head, null)
+        continue
+      }
+      if (this.isIdent(cls.name) && this.isPunct("{", 1)) {
+        // compact constructor of a record
+        this.i = this.after(this.i + 1)
+        continue
+      }
+      const typeStart = this.i
+      const type = NOT_A_TYPE.has(this.peek()?.value ?? "") ? null : this.readType()
+      if (type && this.isIdent() && this.isPunct("(", 1)) this.parseMethod(cls, head, type)
+      else if (type && this.isIdent()) this.parseFields(cls, head, type)
+      else {
+        if (this.i === typeStart) this.skipMember()
+        if (this.i === start) this.i++
+      }
+    }
+  }
+
+  /** Skips `A, B("x"), C { … };` at the start of an enum body. */
+  private skipEnumConstants() {
+    while (this.i < this.limit) {
+      this.readHead()
+      if (this.isIdent()) this.i++
+      else if (this.isPunct(";")) {
+        this.i++
+        return
+      } else return
+      if (this.isPunct("(")) this.i = this.after(this.i)
+      if (this.isPunct("{")) this.i = this.after(this.i)
+      if (this.isPunct(",")) this.i++
+      else if (this.isPunct(";")) {
+        this.i++
+        return
+      } else return
+    }
+  }
+
+  /** A method, or a constructor when `returnType` is null; the name token is next. */
+  private parseMethod(cls: JavaClass, head: Head, returnType: JavaType | null) {
+    const nameToken = this.peek() as JavaToken
+    this.i++
+    const open = this.i
+    const params = this.parseParams(open + 1, Math.min(this.match[open], this.limit))
+    this.i = this.after(open)
+    let type = returnType ?? parseType("void")
+    while (this.isPunct("[") && this.isPunct("]", 1)) {
+      this.i += 2
+      type = arrayOf(type)
+    }
+    let body = ""
+    let bodyOffset = -1
+    while (this.i < this.limit && !this.isPunct("{") && !this.isPunct(";") && !this.isPunct("}")) {
+      this.i = this.isPunct("(") ? this.after(this.i) : this.i + 1
+    }
+    if (this.isPunct("{")) {
+      const open = this.tokens[this.i]
+      const close = this.match[this.i]
+      bodyOffset = open.end
+      body = this.text.slice(
+        open.end,
+        close < this.tokens.length ? this.tokens[close].start : this.text.length,
+      )
+      this.i = this.after(this.i)
+    } else if (this.isPunct(";")) this.i++
+    cls.methods.push({
+      name: returnType ? nameToken.value : "<init>",
+      returnType: type,
+      params,
+      annotations: head.annotations,
+      modifiers: head.modifiers,
+      body,
+      bodyOffset,
+      nameOffset: nameToken.start,
+    })
+  }
+
+  /** `name [= init], name [= init];` after the type. */
+  private parseFields(cls: JavaClass, head: Head, baseType: JavaType) {
+    while (this.isIdent()) {
+      const nameToken = this.peek() as JavaToken
+      this.i++
+      let type = baseType
+      while (this.isPunct("[") && this.isPunct("]", 1)) {
+        this.i += 2
+        type = arrayOf(type)
+      }
+      let initializer: string | undefined
+      if (this.isPunct("=")) {
+        this.i++
+        const from = this.i
+        while (
+          this.i < this.limit &&
+          !this.isPunct(";") &&
+          !this.isPunct("}") &&
+          !this.startsDeclarator()
+        ) {
+          const t = this.tokens[this.i]
+          this.i =
+            t.kind === "punct" && (t.value === "(" || t.value === "[" || t.value === "{")
+              ? this.after(this.i)
+              : this.i + 1
+        }
+        const last = Math.min(this.i, this.tokens.length) - 1
+        if (last >= from)
+          initializer = this.text.slice(this.tokens[from].start, this.tokens[last].end)
+      }
+      cls.fields.push({
+        name: nameToken.value,
+        type,
+        annotations: head.annotations,
+        modifiers: head.modifiers,
+        nameOffset: nameToken.start,
+        ...(initializer === undefined ? {} : { initializer }),
+      })
+      if (this.isPunct(",")) this.i++
+      else break
+    }
+    if (this.isPunct(";")) this.i++
+  }
+
+  /** A top-level `,` that starts another declarator: `, name =`, `, name,`, `, name;`. */
+  private startsDeclarator(): boolean {
+    if (!this.isPunct(",") || !this.isIdent(undefined, 1)) return false
+    const t = this.peek(2)
+    return t === undefined || (t.kind === "punct" && ["=", ",", ";", "["].includes(t.value))
   }
 }
 
-function parseMethodHead(
-  text: string,
-  masked: string,
-  start: number,
-  end: number,
-  cls: JavaClass,
-): JavaMethod | null {
-  const head = masked
-    .slice(start, end)
-    .replace(/throws[\w.,\s<>]*$/, "")
-    .trimEnd()
-  if (!head.endsWith(")")) return null
-  // the parameter list is the last balanced (...) group; annotations may contain parentheses too
-  let depth = 0
-  let paren = -1
-  for (let k = head.length - 1; k >= 0; k--) {
-    if (head[k] === ")") depth++
-    else if (head[k] === "(") {
-      depth--
-      if (depth === 0) {
-        paren = k
-        break
-      }
-    }
-  }
-  if (paren === -1) return null
-  const closeParen = head.length - 1
-  const before = head.slice(0, paren)
-  const nameMatch = /([A-Za-z_$][\w$]*)\s*$/.exec(before)
-  if (!nameMatch) return null
-  const name = nameMatch[1]
-  const pre = before.slice(0, nameMatch.index)
-  const { modifiers, rest } = splitModifiers(pre)
-  const annotations = parseAnnotations(pre, text.slice(start, start + pre.length))
-  // strip generic method type parameters like <T>
-  const returnRaw = rest.replace(/^<[^>]*>\s*/, "").trim()
-  if (/^(if|for|while|switch|catch|synchronized|return|new|else|try)$/.test(name)) return null
-  const isConstructor = name === cls.name && returnRaw === ""
-  if (!isConstructor && returnRaw === "") return null
-  const paramsMasked = head.slice(paren + 1, closeParen)
-  const paramsOriginal = text.slice(start + paren + 1, start + closeParen)
-  return {
-    name: isConstructor ? "<init>" : name,
-    returnType: parseType(isConstructor ? "void" : returnRaw),
-    params: parseParams(paramsMasked, paramsOriginal),
-    annotations,
-    modifiers,
-    body: "",
-    bodyOffset: -1,
-    nameOffset: start + nameMatch.index,
-  }
+interface Head {
+  annotations: JavaAnnotation[]
+  modifiers: string[]
 }
 
-function parseFieldHead(
-  text: string,
-  masked: string,
-  start: number,
-  end: number,
-): JavaField | null {
-  const head = masked.slice(start, end)
-  const eq = head.indexOf("=")
-  const decl = eq === -1 ? head : head.slice(0, eq)
-  const m = /([A-Za-z_$][\w$]*)\s*$/.exec(decl)
-  if (!m) return null
-  const pre = decl.slice(0, m.index)
-  const { modifiers, rest } = splitModifiers(pre)
-  if (!rest.trim()) return null
-  if (/^(return|throw|break|continue)$/.test(rest.trim())) return null
-  return {
-    name: m[1],
-    type: parseType(rest),
-    annotations: parseAnnotations(pre, text.slice(start, start + pre.length)),
-    modifiers,
-    nameOffset: start + m.index,
-    initializer: eq === -1 ? undefined : text.slice(start + eq + 1, end).trim(),
-  }
-}
+const arrayOf = (type: JavaType): JavaType => ({
+  raw: `${type.raw}[]`,
+  name: "Array",
+  args: [type],
+})
 
 /** String literals in a piece of source with their offsets (relative to the piece). */
 export function stringLiterals(source: string): { value: string; start: number; end: number }[] {
