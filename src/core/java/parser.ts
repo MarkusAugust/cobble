@@ -25,6 +25,8 @@ export interface JavaParam {
   name: string
   type: JavaType
   annotations: JavaAnnotation[]
+  /** Offset of the name in the file, or of the parameter's start when it has no name. */
+  nameOffset: number
 }
 
 export interface JavaMethod {
@@ -800,15 +802,17 @@ class DeclarationParser {
     }
     const name = this.isIdent() ? (this.peek() as JavaToken).value : undefined
     if (!type || name === undefined) {
-      const text = this.text.slice(this.tokens[from].start, this.tokens[to - 1].end)
-      return { name: text, type: parseType("Object"), annotations }
+      const start = this.tokens[from].start
+      const text = this.text.slice(start, this.tokens[to - 1].end)
+      return { name: text, type: parseType("Object"), annotations, nameOffset: start }
     }
+    const nameOffset = (this.peek() as JavaToken).start
     this.i++
     while (this.isPunct("[") && this.isPunct("]", 1)) {
       this.i += 2
       type = arrayOf(type)
     }
-    return { name, type, annotations }
+    return { name, type, annotations, nameOffset }
   }
 
   // ----- members -----

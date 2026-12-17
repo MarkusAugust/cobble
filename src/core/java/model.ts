@@ -6,6 +6,7 @@ import {
   maskJava,
   parseType,
   splitTopLevel,
+  splitTopLevelWithOffsets,
   stringLiterals,
 } from "./parser"
 
@@ -199,7 +200,7 @@ export class JavaModel {
         kind: "record",
         className: cls.name,
         filePath: cls.filePath,
-        offset: cls.nameOffset,
+        offset: c.nameOffset,
       })
     for (const m of cls.methods) {
       if (m.params.length > 0 || m.modifiers.includes("static") || m.modifiers.includes("private"))
@@ -385,14 +386,14 @@ export class JavaModel {
       const argsStart = m.index + m[0].length
       const argsEnd = closingParen(masked, argsStart - 1)
       if (argsEnd === -1) continue
-      const args = splitTopLevel(body.slice(argsStart, argsEnd))
-      const nameLit = args[0] ? /^"([^"]*)"$/.exec(args[0]) : null
+      const args = splitTopLevelWithOffsets(body.slice(argsStart, argsEnd))
+      const nameLit = args[0] ? /^"([^"]*)"$/.exec(args[0].text) : null
       if (m[1] === "getTemplate") {
         if (nameLit) pendingTemplate = nameLit[1]
         continue
       }
       let view: string | undefined
-      let mapArg: string | undefined
+      let mapArg: { text: string; offset: number } | undefined
       if (m[1] === "evaluate") {
         view = pendingTemplate
         mapArg = args[1]
@@ -403,48 +404,57 @@ export class JavaModel {
       }
       if (!view) continue
       const attributes = mapArg
-        ? this.mapEntries(mapArg, method).map((entry) => ({
-            ...entry,
-            offset: method.bodyOffset + m.index,
-          }))
+        ? this.mapEntries(mapArg.text, method, argsStart + mapArg.offset).map(
+            ({ at, ...entry }) => ({ ...entry, offset: method.bodyOffset + (at ?? m.index) }),
+          )
         : []
       calls.push({ view, attributes })
     }
     return calls
   }
 
-  /** Entries of an inline map literal, or of a local map variable initialised and mutated in the method. */
+  /**
+   * Entries of an inline map literal, or of a local map variable initialised and mutated in the
+   * method. `base` is where `expr` starts in the method body; each entry's `at` is where its key
+   * starts there, inside the quotes.
+   */
   private mapEntries(
     expr: string,
     method: JavaMethod,
+    base: number,
     depth = 0,
-  ): { name: string; type: JavaType }[] {
+  ): { name: string; type: JavaType; at?: number }[] {
     if (depth > 3) return []
     const cls = this.ownerOf(method)
     const e = expr.trim()
-    const out: { name: string; type: JavaType }[] = []
+    const start = base + expr.length - expr.trimStart().length
+    const out: { name: string; type: JavaType; at?: number }[] = []
     const inner =
       /^(?:mapOf|mutableMapOf|hashMapOf|linkedMapOf|Map\.of|model)\s*(?:<[^>]*>)?\s*\(([\s\S]*)\)$/.exec(
         e,
       )
     if (inner) {
-      const parts = splitTopLevel(inner[1])
-      if (parts.some((p) => /\bto\b/.test(p))) {
+      // The literal ends with the `)` that closes the arguments.
+      const argsAt = start + e.length - 1 - inner[1].length
+      const parts = splitTopLevelWithOffsets(inner[1])
+      if (parts.some((p) => /\bto\b/.test(p.text))) {
         for (const p of parts) {
-          const pair = /^"([^"]*)"\s+to\s+([\s\S]+)$/.exec(p.trim())
+          const pair = /^"([^"]*)"\s+to\s+([\s\S]+)$/.exec(p.text)
           if (pair)
             out.push({
               name: pair[1],
               type: this.inferType(pair[2], cls, method) ?? parseType("Object"),
+              at: argsAt + p.offset + 1,
             })
         }
       } else {
         for (let i = 0; i + 1 < parts.length; i += 2) {
-          const key = /^"([^"]*)"$/.exec(parts[i].trim())
+          const key = /^"([^"]*)"$/.exec(parts[i].text)
           if (key)
             out.push({
               name: key[1],
-              type: this.inferType(parts[i + 1], cls, method) ?? parseType("Object"),
+              type: this.inferType(parts[i + 1].text, cls, method) ?? parseType("Object"),
+              at: argsAt + parts[i].offset + 1,
             })
         }
       }
@@ -456,14 +466,9 @@ export class JavaModel {
         masked,
       )
       if (init) {
-        const end = statementEnd(masked, init.index + init[0].length)
-        out.push(
-          ...this.mapEntries(
-            method.body.slice(init.index + init[0].length, end),
-            method,
-            depth + 1,
-          ),
-        )
+        const from = init.index + init[0].length
+        const end = statementEnd(masked, from)
+        out.push(...this.mapEntries(method.body.slice(from, end), method, from, depth + 1))
       }
       for (const m of masked.matchAll(
         new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_$])${e}\\s*\\[\\s*"(_*)"\\s*\\]\\s*=\\s*`, "gu"),
@@ -476,6 +481,7 @@ export class JavaModel {
           type:
             this.inferType(method.body.slice(m.index + m[0].length, end), cls, method) ??
             parseType("Object"),
+          at: q,
         })
       }
       for (const m of masked.matchAll(
@@ -484,12 +490,13 @@ export class JavaModel {
         const argsStart = m.index + m[0].length
         const argsEnd = closingParen(masked, argsStart - 1)
         if (argsEnd === -1) continue
-        const args = splitTopLevel(method.body.slice(argsStart, argsEnd))
-        const key = args[0] ? /^"([^"]*)"$/.exec(args[0]) : null
+        const args = splitTopLevelWithOffsets(method.body.slice(argsStart, argsEnd))
+        const key = args[0] ? /^"([^"]*)"$/.exec(args[0].text) : null
         if (key && args[1])
           out.push({
             name: key[1],
-            type: this.inferType(args[1], cls, method) ?? parseType("Object"),
+            type: this.inferType(args[1].text, cls, method) ?? parseType("Object"),
+            at: argsStart + args[0].offset + 1,
           })
       }
     }
@@ -545,7 +552,7 @@ export class JavaModel {
           className: cls.name,
           methodName: method.name,
           filePath: cls.filePath,
-          offset: method.nameOffset,
+          offset: p.nameOffset,
           global: false,
         })
     }
@@ -561,36 +568,41 @@ export class JavaModel {
         className: cls.name,
         methodName: method.name,
         filePath: cls.filePath,
-        offset: method.bodyOffset + m.index,
+        offset: method.bodyOffset + q,
         global: false,
       })
     }
     for (const m of masked.matchAll(/ModelAndView\s*\(/g)) {
-      const argsEnd = closingParen(masked, m.index + m[0].length - 1)
+      const argsStart = m.index + m[0].length
+      const argsEnd = closingParen(masked, argsStart - 1)
       if (argsEnd === -1) continue
-      const args = splitTopLevel(body.slice(m.index + m[0].length, argsEnd))
+      const args = splitTopLevelWithOffsets(body.slice(argsStart, argsEnd))
       // ModelAndView(view, "name", object): one attribute.
-      const single = args.length === 3 ? /^"([^"]*)"$/.exec(args[1].trim()) : null
+      const single = args.length === 3 ? /^"([^"]*)"$/.exec(args[1].text) : null
       if (single) {
         out.push({
           name: single[1],
-          type: this.inferType(args[2], cls, method) ?? parseType("Object"),
+          type: this.inferType(args[2].text, cls, method) ?? parseType("Object"),
           className: cls.name,
           methodName: method.name,
           filePath: cls.filePath,
-          offset: method.bodyOffset + m.index,
+          offset: method.bodyOffset + argsStart + args[1].offset + 1,
           global: false,
         })
         continue
       }
       if (!args[1]) continue
-      for (const entry of this.mapEntries(args[1], method)) {
+      for (const { at, ...entry } of this.mapEntries(
+        args[1].text,
+        method,
+        argsStart + args[1].offset,
+      )) {
         out.push({
           ...entry,
           className: cls.name,
           methodName: method.name,
           filePath: cls.filePath,
-          offset: method.bodyOffset + m.index,
+          offset: method.bodyOffset + (at ?? m.index),
           global: false,
         })
       }
@@ -600,18 +612,18 @@ export class JavaModel {
       const argsStart = m.index + m[0].length
       const argsEnd = closingParen(masked, argsStart - 1)
       if (argsEnd === -1) continue
-      const args = splitTopLevel(body.slice(argsStart, argsEnd))
+      const args = splitTopLevelWithOffsets(body.slice(argsStart, argsEnd))
       if (args.length < 2) continue
-      const nameLit = /^"([^"]*)"$/.exec(args[0])
+      const nameLit = /^"([^"]*)"$/.exec(args[0].text)
       if (!nameLit) continue
-      const type = this.inferType(args[1], cls, method) ?? parseType("Object")
+      const type = this.inferType(args[1].text, cls, method) ?? parseType("Object")
       out.push({
         name: nameLit[1],
         type,
         className: cls.name,
         methodName: method.name,
         filePath: cls.filePath,
-        offset: method.bodyOffset + m.index,
+        offset: method.bodyOffset + argsStart + args[0].offset + 1,
         global: false,
       })
     }

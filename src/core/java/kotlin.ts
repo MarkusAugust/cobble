@@ -615,7 +615,7 @@ class KotlinParser {
     let type = this.readType() ?? OBJECT
     if (modifiers.includes("vararg")) type = arrayOf(type)
     const name = stripBackticks(nameToken.value)
-    const param: JavaParam = { name, type, annotations }
+    const param: JavaParam = { name, type, annotations, nameOffset: nameStart(nameToken) }
     if (!modifiers.includes("val") && !modifiers.includes("var")) return { param }
     return {
       param,

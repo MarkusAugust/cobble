@@ -58,6 +58,14 @@ describe("java and kotlin awareness", () => {
       toController[0]?.targetUri.path.endsWith("PageController.java"),
       "variable should jump to the controller",
     )
+    // On the key itself: `model.addAttribute("user", user);` is line 13, `user` starts at 28.
+    assert.deepEqual(
+      [
+        toController[0]?.targetSelectionRange?.start.line,
+        toController[0]?.targetSelectionRange?.start.character,
+      ],
+      [12, 28],
+    )
     const toGetter = await definitionAt(doc, after(doc, "<h1>{{ user.na"))
     assert.ok(toGetter[0]?.targetUri.path.endsWith("User.java"), "property should jump to the bean")
   })
