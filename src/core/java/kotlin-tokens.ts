@@ -146,10 +146,10 @@ class Scanner {
     while (i < n) {
       const space = this.space(i)
       if (inLine && space.nl) {
-        let k = i
-        while (!isBreak(text[k])) k++
-        if (firstBreak === -1) firstBreak = k
-        if (strict) return { end: k, closed: false, firstBreak }
+        // Cut before the whitespace or comment that holds the break, so that a break inside a
+        // block comment doesn't leave the rest of the comment to be read as code.
+        if (firstBreak === -1) firstBreak = i
+        if (strict) return { end: i, closed: false, firstBreak }
       }
       i = space.end
       if (i >= n) break
