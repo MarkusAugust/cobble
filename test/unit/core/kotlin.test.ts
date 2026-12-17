@@ -221,6 +221,17 @@ describe("kotlin parser regressions", () => {
     }
   })
 
+  test("a string ends at its own first break when a template nested further on fails", () => {
+    // The outer template reads on until the nested one fails; the outer string still ends
+    // at its own first line break, so the declarations in between are read.
+    for (const end of ["}", "  fun g() {}\n}\n", ""]) {
+      const text = `class A {\n  val a = "x \${ y\n  val c = 1\n  val d = "\${ f(\n${end}`
+      const cls = parse(text).classes[0]
+      expect(cls.fields.map((f) => f.name)).toEqual(["a", "c", "d"])
+      expect(cls.methods.map((m) => m.name)).toEqual(end.includes("fun g") ? ["g"] : [])
+    }
+  })
+
   test("a half-typed template ends its string before a comment that holds the line break", () => {
     // The rest of the comment stays a comment and invents no field `c`. The `}` after it then
     // closes the class, as it would for any stray brace.
@@ -490,6 +501,13 @@ describe("kotlin tokenizer", () => {
       "b",
     ])
     expect(values('a = "${ x /*\n c */ }\nb')).toEqual(["a", "=", '"${ x', "}", "b"])
+    expect(values('a = "x ${ y\n  c\n  d = "${ f(\n}').slice(0, 5)).toEqual([
+      "a",
+      "=",
+      '"x ${ y',
+      "c",
+      "d",
+    ])
   })
 
   test("a template with an open bracket goes on to the next line", () => {
