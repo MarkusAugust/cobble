@@ -41,8 +41,16 @@ class Scanner {
 
   constructor(private readonly text: string) {}
 
+  /**
+   * The last result of `space`. Templates nested in a half-written one go back to the same
+   * place one after the other, and each would otherwise read the same comment again.
+   */
+  private lastSpace = { start: -1, end: 0, nl: false }
+
   /** End of the whitespace and comments at `i`, and whether they hold a line break. */
   space(i: number): { end: number; nl: boolean } {
+    if (i === this.lastSpace.start) return this.lastSpace
+    const start = i
     const text = this.text
     const n = text.length
     let nl = false
@@ -71,7 +79,8 @@ class Scanner {
         }
       } else break
     }
-    return { end: i, nl }
+    this.lastSpace = { start, end: i, nl }
+    return this.lastSpace
   }
 
   /** End of the string starting at `i` (a `"`). */

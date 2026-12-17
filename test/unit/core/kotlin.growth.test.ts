@@ -70,6 +70,12 @@ describe("Kotlin parse time growth", () => {
     expect(fastest(nested(99)) / fastest(nested(1))).toBeLessThan(4)
   })
 
+  test("templates nested in a half-written one read a long comment after them once", () => {
+    const comment = (depth: number) =>
+      `val a = ${'"${ '.repeat(depth)}/*\n${"x".repeat(200_000)}*/ }`
+    expect(fastest(comment(99)) / fastest(comment(1))).toBeLessThan(4)
+  })
+
   test("deeply nested classes and types don't overflow the stack", () => {
     const depth = 20_000
     const file = parseKotlin(`${"class A { ".repeat(depth)}${"} ".repeat(depth)}`, "/X.kt")
