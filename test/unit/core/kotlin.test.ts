@@ -217,6 +217,15 @@ describe("kotlin parser regressions", () => {
     }
   })
 
+  test("a half-typed template leaves valid templates over lines further down alone", () => {
+    for (const typing of ['"${x.', '"${f(']) {
+      const text = `class A {\n  val h = ${typing}\n}\nclass B {\n  val c = "\${\n    1\n  }"\n  val d = 2\n  fun g() {}\n}`
+      const b = parse(text).classes.find((c) => c.name === "B")
+      expect(b?.fields.map((f) => f.name)).toEqual(["c", "d"])
+      expect(b?.methods.map((m) => m.name)).toEqual(["g"])
+    }
+  })
+
   test("a template that closes on a later line ends its string on that line", () => {
     const text = 'class A {\n  val a = "n: ${\n    size\n  } items"\n  val b = 1\n}'
     expect(fieldsOf(text)).toEqual(["a:String", "b:Int"])

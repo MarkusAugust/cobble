@@ -29,6 +29,8 @@ const SHAPES: Record<string, (n: number) => string> = {
     `class A {\n${'  val a = "x ${user.\n  fun f() {}\n'.repeat(n)}}`,
   "templates that close on a later line in strings that don't": (n) =>
     `class A {\n${'  val a = "${\n    x }\n'.repeat(n)}}`,
+  "half-typed templates between valid templates over lines": (n) =>
+    `class A {\n${'  val a = "${x.\n}\nclass B {\n  val c = "${\n    1\n  }"\n'.repeat(n)}}`,
   "nested templates": (n) => `val a = ${'"${'.repeat(n)}x${'}"'.repeat(n)}`,
   "unclosed raw string": (n) => `val a = """${"${x} {\n".repeat(n)}`,
   "nested block comments": (n) => `${"/* ".repeat(n)}${"*/ ".repeat(n)} class A`,
