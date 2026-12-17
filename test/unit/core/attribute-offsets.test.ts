@@ -1,0 +1,104 @@
+import { describe, expect, test } from "bun:test"
+import { JavaModel, parseJava, parseKotlin } from "../../../src/core"
+
+// Go to definition on a template attribute lands on the offset the model gives it. It should be
+// the attribute's own key, not the call the key is passed to.
+
+/** The source text at each attribute's offset, as long as its name and one more on each side. */
+function at(model: JavaModel, text: string, view: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const a of model.attributesForView(view))
+    out[a.name] = text.slice(a.offset - 1, a.offset + a.name.length + 1)
+  return out
+}
+
+describe("attribute offsets point at the attribute's key", () => {
+  const java = [
+    "package a;",
+    "@Controller",
+    "class C {",
+    '  @GetMapping("/a") String a(Model model) {',
+    '    model.addAttribute("user", new User());',
+    '    return "a";',
+    "  }",
+    '  @GetMapping("/b") ModelAndView b() { return new ModelAndView("b", "order", new Order()); }',
+    '  @GetMapping("/c") ModelAndView c() { return new ModelAndView("c", Map.of("x", 1, "y", "s")); }',
+    '  @GetMapping("/d") ModelAndView d() {',
+    "    Map<String, Object> m = new HashMap<>();",
+    '    m.put("z", 2);',
+    '    return new ModelAndView("d", m);',
+    "  }",
+    '  @GetMapping("/e") String e(@ModelAttribute("signup") Form form) { return "e"; }',
+    '  void f(Context ctx) { ctx.render("f", Map.of("page", 1)); }',
+    "}",
+  ].join("\n")
+  const javaModel = new JavaModel([parseJava(java, "/C.java")])
+
+  test("Java: addAttribute, ModelAndView, Map.of, put and render", () => {
+    expect(at(javaModel, java, "a")).toEqual({ user: '"user"' })
+    expect(at(javaModel, java, "b")).toEqual({ order: '"order"' })
+    expect(at(javaModel, java, "c")).toEqual({ x: '"x"', y: '"y"' })
+    expect(at(javaModel, java, "d")).toEqual({ z: '"z"' })
+    expect(at(javaModel, java, "f")).toEqual({ page: '"page"' })
+  })
+
+  test("Java: a @ModelAttribute parameter points at the parameter's name", () => {
+    const [signup] = javaModel.attributesForView("e")
+    expect(signup.name).toBe("signup")
+    expect(java.slice(signup.offset - 1, signup.offset + 6)).toBe(" form) ")
+  })
+
+  test("Java: a record component points at its own name", () => {
+    const text = "package a;\npublic record Address(String street, int number) {}"
+    const model = new JavaModel([parseJava(text, "/Address.java")])
+    const props = model.propertiesOf("Address")
+    expect(props.map((p) => `${p.name}:${text.slice(p.offset, p.offset + p.name.length)}`)).toEqual(
+      ["street:street", "number:number"],
+    )
+  })
+
+  const kotlin = [
+    "package a",
+    "@Controller",
+    "class K {",
+    '  @GetMapping("/a") fun a(model: Model): String {',
+    '    model["user"] = User()',
+    '    return "ka"',
+    "  }",
+    '  @GetMapping("/b") fun b() = ModelAndView(',
+    '    "kb",',
+    '    mapOf("order" to Order(), "n" to 1),',
+    "  )",
+    '  @GetMapping("/c") fun c(@ModelAttribute("signup") form: SignupForm) = "kc"',
+    '  @GetMapping("/d") fun d(): ModelAndView {',
+    '    val m = mutableMapOf("x" to 1)',
+    '    m["y"] = 2',
+    '    return ModelAndView("kd", m)',
+    "  }",
+    "}",
+    "fun Application.routes() {",
+    "  routing {",
+    '    get("/") { call.respond(PebbleContent("index.peb", mapOf("me" to user))) }',
+    '    get("/h") { call.respondTemplate("help.peb", mapOf("topic" to "start")) }',
+    "  }",
+    "}",
+  ].join("\n")
+  const kotlinModel = new JavaModel([parseKotlin(kotlin, "/K.kt")])
+
+  test("Kotlin: index assignment, ModelAndView with mapOf and a local map", () => {
+    expect(at(kotlinModel, kotlin, "ka")).toEqual({ user: '"user"' })
+    expect(at(kotlinModel, kotlin, "kb")).toEqual({ order: '"order"', n: '"n"' })
+    expect(at(kotlinModel, kotlin, "kd")).toEqual({ x: '"x"', y: '"y"' })
+  })
+
+  test("Kotlin: a @ModelAttribute parameter points at the parameter's name", () => {
+    const [signup] = kotlinModel.attributesForView("kc")
+    expect(signup.name).toBe("signup")
+    expect(kotlin.slice(signup.offset - 1, signup.offset + 6)).toBe(" form: ")
+  })
+
+  test("Kotlin: Ktor's PebbleContent and respondTemplate", () => {
+    expect(at(kotlinModel, kotlin, "index.peb")).toEqual({ me: '"me"' })
+    expect(at(kotlinModel, kotlin, "help.peb")).toEqual({ topic: '"topic"' })
+  })
+})
