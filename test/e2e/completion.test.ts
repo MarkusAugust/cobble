@@ -8,8 +8,12 @@ describe("completion", () => {
     const labels = items.map(label)
     assert.ok(labels.includes("endif"), `expected endif in ${labels.join(",")}`)
     assert.ok(labels.includes("for"))
-    const endif = items.find((i) => label(i) === "endif")
-    assert.ok(endif?.sortText?.startsWith("0_"), `endif should sort first, got ${endif?.sortText}`)
+    const sorted = [...items].sort((a, b) => (a.sortText ?? "").localeCompare(b.sortText ?? ""))
+    assert.equal(
+      label(sorted[0]),
+      "endif",
+      `endif should sort first, got ${sorted.slice(0, 3).map(label)}`,
+    )
   })
 
   it("offers filters after a pipe, with snippets for parameters", async () => {
