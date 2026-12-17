@@ -405,7 +405,7 @@ export class JavaModel {
       if (!view) continue
       const attributes = mapArg
         ? this.mapEntries(mapArg.text, method, argsStart + mapArg.offset).map(
-            ({ at, ...entry }) => ({ ...entry, offset: method.bodyOffset + (at ?? m.index) }),
+            ({ at, ...entry }) => ({ ...entry, offset: method.bodyOffset + at }),
           )
         : []
       calls.push({ view, attributes })
@@ -423,12 +423,12 @@ export class JavaModel {
     method: JavaMethod,
     base: number,
     depth = 0,
-  ): { name: string; type: JavaType; at?: number }[] {
+  ): { name: string; type: JavaType; at: number }[] {
     if (depth > 3) return []
     const cls = this.ownerOf(method)
     const e = expr.trim()
     const start = base + expr.length - expr.trimStart().length
-    const out: { name: string; type: JavaType; at?: number }[] = []
+    const out: { name: string; type: JavaType; at: number }[] = []
     const inner =
       /^(?:mapOf|mutableMapOf|hashMapOf|linkedMapOf|Map\.of|model)\s*(?:<[^>]*>)?\s*\(([\s\S]*)\)$/.exec(
         e,
@@ -602,7 +602,7 @@ export class JavaModel {
           className: cls.name,
           methodName: method.name,
           filePath: cls.filePath,
-          offset: method.bodyOffset + (at ?? m.index),
+          offset: method.bodyOffset + at,
           global: false,
         })
       }

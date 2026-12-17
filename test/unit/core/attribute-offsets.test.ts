@@ -91,6 +91,26 @@ describe("attribute offsets point at the attribute's key", () => {
     expect(at(kotlinModel, kotlin, "kd")).toEqual({ x: '"x"', y: '"y"' })
   })
 
+  test("Kotlin: a local map keeps its offsets in a file with CRLF line breaks", () => {
+    const crlf = kotlin.replaceAll("\n", "\r\n")
+    const model = new JavaModel([parseKotlin(crlf, "/K.kt")])
+    expect(at(model, crlf, "kd")).toEqual({ x: '"x"', y: '"y"' })
+  })
+
+  test("Kotlin: a backticked parameter name points inside the backticks", () => {
+    const text =
+      'package a\n@Controller\nclass K {\n  @GetMapping("/c") fun c(@ModelAttribute("signup") `form`: SignupForm) = "kc"\n}'
+    const [signup] = new JavaModel([parseKotlin(text, "/K.kt")]).attributesForView("kc")
+    expect(text.slice(signup.offset - 1, signup.offset + 5)).toBe("`form`")
+  })
+
+  test("Java: a parameter without a name, while it is typed, points at its start", () => {
+    const text =
+      'package a;\n@Controller\nclass C {\n  @GetMapping("/e") String e(@ModelAttribute("signup") Form) { return "e"; }\n}'
+    const [signup] = new JavaModel([parseJava(text, "/C.java")]).attributesForView("e")
+    expect(text.startsWith('@ModelAttribute("signup") Form)', signup.offset)).toBe(true)
+  })
+
   test("Kotlin: a @ModelAttribute parameter points at the parameter's name", () => {
     const [signup] = kotlinModel.attributesForView("kc")
     expect(signup.name).toBe("signup")
