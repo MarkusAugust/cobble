@@ -63,6 +63,13 @@ describe("Kotlin parse time growth", () => {
     })
   }
 
+  test("templates nested in a half-written one don't read the same text again", () => {
+    // Each level used to read on past the line breaks the level inside it had already read.
+    const body = "  val b = 1\n".repeat(20_000)
+    const nested = (depth: number) => `class A {\n  val a = ${'"${ '.repeat(depth)}f(\n${body}}\n`
+    expect(fastest(nested(99)) / fastest(nested(1))).toBeLessThan(4)
+  })
+
   test("deeply nested classes and types don't overflow the stack", () => {
     const depth = 20_000
     const file = parseKotlin(`${"class A { ".repeat(depth)}${"} ".repeat(depth)}`, "/X.kt")
