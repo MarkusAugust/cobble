@@ -210,11 +210,27 @@ describe("kotlin parser regressions", () => {
     // Saved while typing, as with autosave: the template reads on to the next `}`, but the
     // string doesn't close on that line, so it ends at the template's first line break.
     for (const typing of ['"x ${user.', '"x ${user', '"${', '"a ${b} c ${d.']) {
-      const text = `class A {\n  val a = ${typing}\n  val b = 1\n  fun after() {}\n}`
-      const cls = parse(text).classes[0]
-      expect(cls.fields.map((f) => f.name)).toEqual(["a", "b"])
-      expect(cls.methods.map((m) => m.name)).toEqual(["after"])
+      // With and without a line break at the end of the file: the string then runs into a
+      // break or into the end of the text after the template's `}`.
+      for (const end of ["", "\n"]) {
+        const text = `class A {\n  val a = ${typing}\n  val b = 1\n  fun after() {}\n}${end}`
+        const cls = parse(text).classes[0]
+        expect(cls.fields.map((f) => f.name)).toEqual(["a", "b"])
+        expect(cls.methods.map((m) => m.name)).toEqual(["after"])
+      }
     }
+  })
+
+  test("a string with two templates over lines ends at the first one's line break", () => {
+    const text = 'class A {\n  val a = "${ run {\n  val c = 1 } } ${ y\n }\n  val b = 2\n}'
+    expect(fieldsOf(text)).toEqual(["a:String", "c:Int"])
+  })
+
+  test("a half-typed template ends its string before a comment that holds the line break", () => {
+    // The rest of the comment stays a comment and invents no field `c`. The `}` after it then
+    // closes the class, as it would for any stray brace.
+    const text = 'class A {\n  val a = "${ x /*\n  val c = 1 */ }\n  val b = 3\n}'
+    expect(fieldsOf(text)).toEqual(["a:String"])
   })
 
   test("a half-typed template leaves valid templates over lines further down alone", () => {
