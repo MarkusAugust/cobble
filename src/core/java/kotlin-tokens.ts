@@ -139,7 +139,6 @@ class Scanner {
   ): { end: number; closed: boolean; firstBreak: number } {
     const text = this.text
     const n = text.length
-    const strict = i < this.strictUntil
     let braces = 0
     let brackets = 0
     let firstBreak = -1
@@ -149,7 +148,9 @@ class Scanner {
         // Cut before the whitespace or comment that holds the break, so that a break inside a
         // block comment doesn't leave the rest of the comment to be read as code.
         if (firstBreak === -1) firstBreak = i
-        if (strict) return { end: i, closed: false, firstBreak }
+        // Checked at every break, not once at the start: a template nested in this one may have
+        // failed and read on already, and this one must not read that text a second time.
+        if (i < this.strictUntil) return { end: i, closed: false, firstBreak }
       }
       i = space.end
       if (i >= n) break

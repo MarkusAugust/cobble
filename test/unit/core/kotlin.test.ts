@@ -221,11 +221,6 @@ describe("kotlin parser regressions", () => {
     }
   })
 
-  test("a string with two templates over lines ends at the first one's line break", () => {
-    const text = 'class A {\n  val a = "${ run {\n  val c = 1 } } ${ y\n }\n  val b = 2\n}'
-    expect(fieldsOf(text)).toEqual(["a:String", "c:Int"])
-  })
-
   test("a half-typed template ends its string before a comment that holds the line break", () => {
     // The rest of the comment stays a comment and invents no field `c`. The `}` after it then
     // closes the class, as it would for any stray brace.
@@ -479,6 +474,22 @@ describe("kotlin tokenizer", () => {
   test("an unclosed line string or template ends at its line", () => {
     expect(values('a = "open\nb')).toEqual(["a", "=", '"open', "b"])
     expect(values('a = "${open\nb')).toEqual(["a", "=", '"${open', "b"])
+    // A template over lines in a string that doesn't close on that line: the string ends
+    // before the space that holds the template's first break, and the rest is code again.
+    expect(values('a = "${ run {\n  c } } ${ y\n }\nb')).toEqual([
+      "a",
+      "=",
+      '"${ run {',
+      "c",
+      "}",
+      "}",
+      "$",
+      "{",
+      "y",
+      "}",
+      "b",
+    ])
+    expect(values('a = "${ x /*\n c */ }\nb')).toEqual(["a", "=", '"${ x', "}", "b"])
   })
 
   test("a template with an open bracket goes on to the next line", () => {
