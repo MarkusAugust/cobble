@@ -29,10 +29,15 @@ const isBreak = (ch: string | undefined) => ch === "\n" || ch === "\r"
 
 class Scanner {
   /**
-   * Set once a template in a line string ran to the end of the text with brackets open. From
-   * then on such templates end at their line again, so a broken file stays linear.
+   * How far the longest scan of a half-written template reached. A template in a line string
+   * that starts before this ends at its line again, so a broken file stays linear: no stretch
+   * of text is read past its line breaks more than once. Templates after it span lines again.
    */
-  private strictLines = false
+  private strictUntil = -1
+
+  private strict(reached: number) {
+    this.strictUntil = Math.max(this.strictUntil, reached)
+  }
 
   constructor(private readonly text: string) {}
 
@@ -95,7 +100,7 @@ class Scanner {
     let spanned = -1
     const unclosed = (end: number) => {
       if (spanned === -1) return end
-      this.strictLines = true
+      this.strict(end)
       return spanned
     }
     while (j < n) {
@@ -134,6 +139,7 @@ class Scanner {
   ): { end: number; closed: boolean; firstBreak: number } {
     const text = this.text
     const n = text.length
+    const strict = i < this.strictUntil
     let braces = 0
     let brackets = 0
     let firstBreak = -1
@@ -143,7 +149,7 @@ class Scanner {
         let k = i
         while (!isBreak(text[k])) k++
         if (firstBreak === -1) firstBreak = k
-        if (this.strictLines) return { end: k, closed: false, firstBreak }
+        if (strict) return { end: k, closed: false, firstBreak }
       }
       i = space.end
       if (i >= n) break
@@ -157,7 +163,7 @@ class Scanner {
         if (braces === 0 && brackets > 0 && firstBreak !== -1) {
           // A `}` while a `(` or `[` is open, lines later: the template was never closed and
           // this `}` belongs to the code around the string, as while `"${f(` is being typed.
-          this.strictLines = true
+          this.strict(i)
           return { end: firstBreak, closed: false, firstBreak }
         }
         i++
@@ -169,7 +175,7 @@ class Scanner {
       }
     }
     if (inLine && firstBreak !== -1) {
-      this.strictLines = true
+      this.strict(n)
       return { end: firstBreak, closed: false, firstBreak }
     }
     return { end: n, closed: false, firstBreak }
