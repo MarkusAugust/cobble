@@ -150,7 +150,7 @@ class Scanner {
         if (firstBreak === -1) firstBreak = i
         // Checked at every break, not once at the start: a template nested in this one may have
         // failed and read on already, and this one must not read that text a second time.
-        if (i < this.strictUntil) return { end: i, closed: false, firstBreak }
+        if (i < this.strictUntil) return { end: firstBreak, closed: false, firstBreak }
       }
       i = space.end
       if (i >= n) break
