@@ -232,6 +232,20 @@ describe("kotlin parser regressions", () => {
     }
   })
 
+  test("a template nested further on that breaks the bracket rule doesn't let the outer one read on", () => {
+    // The nested `}` comes while its `(` is open, so the nested string ends at its line. The
+    // outer template must cut at its own first break too, not take that `}` as its close.
+    const text = 'class A {\n  val a = "x ${ y\n  val b = "${ f(\n  }"\n  val c = 1\n}\n'
+    expect(parse(text).classes[0].fields.map((f) => f.name)).toEqual(["a", "b"])
+    expect(tokenizeKotlin(' "${//\n"x ${[\n}["""').map((t) => t.value)).toEqual([
+      '"${',
+      '"x ${[',
+      "}",
+      "[",
+      '"""',
+    ])
+  })
+
   test("a half-typed template ends its string before a comment that holds the line break", () => {
     // The rest of the comment stays a comment and invents no field `c`. The `}` after it then
     // closes the class, as it would for any stray brace.
