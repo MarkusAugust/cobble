@@ -89,18 +89,28 @@ class Scanner {
       return n
     }
     let j = i + 1
+    // The first line break inside a template that spanned lines. A line string can't hold a
+    // break of its own, so it must close on the line where such a template closes; if it
+    // doesn't, the template was half written and the string ends at that first break.
+    let spanned = -1
+    const unclosed = (end: number) => {
+      if (spanned === -1) return end
+      this.strictLines = true
+      return spanned
+    }
     while (j < n) {
       const ch = text[j]
       if (ch === "\\") j += 2
       else if (ch === '"') return j + 1
-      else if (isBreak(ch)) return j
+      else if (isBreak(ch)) return unclosed(j)
       else if (ch === "$" && text[j + 1] === "{" && depth < MAX_TEMPLATE_DEPTH) {
         const t = this.template(j + 2, depth + 1, true)
         if (!t.closed) return t.end
+        if (spanned === -1 && t.firstBreak !== -1) spanned = t.firstBreak
         j = t.end
       } else j++
     }
-    return Math.min(j, n)
+    return unclosed(Math.min(j, n))
   }
 
   /** End of a char literal starting at `i`; it ends at its line when it isn't closed. */
@@ -117,7 +127,11 @@ class Scanner {
    * never closed, or whose `}` comes while a `(` or `[` in it is still open, is taken as half
    * written: the string then ends at the template's first line break.
    */
-  template(i: number, depth: number, inLine: boolean): { end: number; closed: boolean } {
+  template(
+    i: number,
+    depth: number,
+    inLine: boolean,
+  ): { end: number; closed: boolean; firstBreak: number } {
     const text = this.text
     const n = text.length
     let braces = 0
@@ -129,7 +143,7 @@ class Scanner {
         let k = i
         while (!isBreak(text[k])) k++
         if (firstBreak === -1) firstBreak = k
-        if (this.strictLines) return { end: k, closed: false }
+        if (this.strictLines) return { end: k, closed: false, firstBreak }
       }
       i = space.end
       if (i >= n) break
@@ -144,10 +158,10 @@ class Scanner {
           // A `}` while a `(` or `[` is open, lines later: the template was never closed and
           // this `}` belongs to the code around the string, as while `"${f(` is being typed.
           this.strictLines = true
-          return { end: firstBreak, closed: false }
+          return { end: firstBreak, closed: false, firstBreak }
         }
         i++
-        if (braces-- === 0) return { end: i, closed: true }
+        if (braces-- === 0) return { end: i, closed: true, firstBreak }
       } else {
         if (ch === "(" || ch === "[") brackets++
         else if ((ch === ")" || ch === "]") && brackets > 0) brackets--
@@ -156,9 +170,9 @@ class Scanner {
     }
     if (inLine && firstBreak !== -1) {
       this.strictLines = true
-      return { end: firstBreak, closed: false }
+      return { end: firstBreak, closed: false, firstBreak }
     }
-    return { end: n, closed: false }
+    return { end: n, closed: false, firstBreak }
   }
 }
 

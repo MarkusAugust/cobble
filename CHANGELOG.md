@@ -84,7 +84,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `value = [...]` and `path = [...]` arguments, and names with combining marks are read
     correctly;
   - a property whose type is not written yet (`val name:`) no longer takes the declaration on
-    the next line as its type.
+    the next line as its type;
+  - a string template still being typed, such as `"x ${user.` saved with autosave, no longer
+    hides the properties and functions after it.
 
 ## [1.0.3] - 2026-10-05
 
