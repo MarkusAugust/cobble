@@ -25,6 +25,10 @@ const SHAPES: Record<string, (n: number) => string> = {
   "open calls in templates with no brace after them": (n) => 'val a = "${f(\n'.repeat(n),
   "open calls in templates before a brace": (n) =>
     `class A {\n${'  val a = "${f(\n'.repeat(n)}}\n}`,
+  "half-typed templates closed by a later brace": (n) =>
+    `class A {\n${'  val a = "x ${user.\n  fun f() {}\n'.repeat(n)}}`,
+  "templates that close on a later line in strings that don't": (n) =>
+    `class A {\n${'  val a = "${\n    x }\n'.repeat(n)}}`,
   "nested templates": (n) => `val a = ${'"${'.repeat(n)}x${'}"'.repeat(n)}`,
   "unclosed raw string": (n) => `val a = """${"${x} {\n".repeat(n)}`,
   "nested block comments": (n) => `${"/* ".repeat(n)}${"*/ ".repeat(n)} class A`,

@@ -206,6 +206,22 @@ describe("kotlin parser regressions", () => {
     expect(cls.methods.map((m) => m.name)).toEqual(["g"])
   })
 
+  test("a half-typed template without a bracket hides nothing after its line", () => {
+    // Saved while typing, as with autosave: the template reads on to the next `}`, but the
+    // string doesn't close on that line, so it ends at the template's first line break.
+    for (const typing of ['"x ${user.', '"x ${user', '"${', '"a ${b} c ${d.']) {
+      const text = `class A {\n  val a = ${typing}\n  val b = 1\n  fun after() {}\n}`
+      const cls = parse(text).classes[0]
+      expect(cls.fields.map((f) => f.name)).toEqual(["a", "b"])
+      expect(cls.methods.map((m) => m.name)).toEqual(["after"])
+    }
+  })
+
+  test("a template that closes on a later line ends its string on that line", () => {
+    const text = 'class A {\n  val a = "n: ${\n    size\n  } items"\n  val b = 1\n}'
+    expect(fieldsOf(text)).toEqual(["a:String", "b:Int"])
+  })
+
   test("a lambda inside a call that spans lines stays in its template", () => {
     const text =
       'class A {\n  fun msg() = "names: ${format(\n      users.map { it.name },\n    )}"\n  val b = 1\n}'
