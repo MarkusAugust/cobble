@@ -156,6 +156,38 @@ const JAVA: Case[] = [
     ),
     views: { v: ["a:HashMap<String, Object>", "b:Integer"] },
   },
+  {
+    // A global attribute is offered in every view, so any name lists it.
+    name: "a class of the user's own named Array",
+    source:
+      "package a;\n@ControllerAdvice\nclass G {\n  @ModelAttribute Array arr() { return null; }\n}\nclass Array {}",
+    views: { any: ["array:Array"] },
+  },
+  {
+    name: "a Java text block names the attribute without its first line break and indentation",
+    source:
+      'package a;\n@ControllerAdvice\nclass G {\n  @ModelAttribute("""\n      user""") User u() { return null; }\n}',
+    views: { any: ["user:User"] },
+  },
+  {
+    name: "a reactive value of unknown or generic type",
+    source:
+      "package a;\n@ControllerAdvice\nclass G {\n  @ModelAttribute Mono<?> any() { return null; }\n  @ModelAttribute Mono<List<Account>> accounts() { return null; }\n}",
+    views: { any: ["objectMono:Mono<?>", "listMono:Mono<List<Account>>"] },
+  },
+  {
+    name: "ModelMaps: a lone value, a qualified class, and attributes added after",
+    source:
+      'package a;\nclass C {\n  void f(Context ctx) {\n    ctx.render("a", new ModelMap("hello"));\n    ctx.render("b", new org.springframework.ui.ModelMap("b", 1));\n    ctx.render("c", new ModelMap().addAttribute("c", 1));\n    ctx.render("d", new ModelMap().mergeAttributes(Map.of("d", 1)));\n  }\n}',
+    views: { a: [], b: ["b:Integer"], c: ["c:Integer"], d: ["d:Integer"] },
+  },
+  {
+    // In Java a call without a receiver is the class's own method, and `model.` may end a line.
+    name: "a Java handler's own addAttribute, and a call split after the dot",
+    source:
+      'package a;\n@Controller\nclass C {\n  @GetMapping("/a") String a(Model model) {\n    addAttribute("helper", 1);\n    model.\n      addAttribute("dot", 1);\n    return "a";\n  }\n  void addAttribute(String k, Object v) {}\n}',
+    views: { a: ["dot:Integer"] },
+  },
 ]
 
 const KOTLIN: Case[] = [
@@ -301,6 +333,48 @@ const KOTLIN: Case[] = [
     source: route('    call.respondTemplate("v", java.util.Map.of("k", Pair("a", 1)))'),
     views: { v: ["k"] },
   },
+  {
+    name: "a Kotlin raw string names the attribute as written",
+    source:
+      'package a\n@ControllerAdvice\nclass G {\n  @ModelAttribute("""user""") fun u(): User = User()\n}',
+    views: { any: ["user:User"] },
+  },
+  {
+    name: "block forms: capacity, safe call, this., putAll, it. and Pair",
+    source:
+      'package a\nfun Route.f(m: MutableMap<String, Any>?, other: MutableMap<String, Any>, bit: MutableMap<String, Any>) {\n  get("/") {\n    call.respondTemplate("a", buildMap(4) { put("a", 1) })\n    call.respondTemplate("b", m?.apply { put("b", 1) })\n    call.respondTemplate("c", buildMap { put("c", 1); other.put("x", 2) })\n    call.respondTemplate("d", mutableMapOf<String, Any>().apply { this.put("d", 1) })\n    call.respondTemplate("e", buildMap { putAll(mapOf("e" to 1)) })\n    call.respondTemplate("f", mutableMapOf<String, Any>().also { bit.put("y", 1); it.put("f", 1) })\n    call.respondTemplate("g", mutableMapOf<String, Any>().also { it.putAll(mapOf("g" to 1)) })\n    call.respondTemplate("h", buildMap { put("h", 1) })\n    with(other) { put("z", 1) }\n    call.respondTemplate("i", mapOf(kotlin.Pair("i", 1)))\n    call.respondTemplate("j", mapOf(Pair("j", 1).copy()))\n  }\n}',
+    views: {
+      a: ["a:Integer"],
+      b: ["b:Integer"],
+      c: ["c:Integer"],
+      d: ["d:Integer"],
+      e: ["e:Integer"],
+      f: ["f:Integer"],
+      g: ["g:Integer"],
+      h: ["h:Integer"],
+      i: ["i:Integer"],
+      j: [],
+    },
+  },
+  {
+    name: "a block on another map after a buildMap doesn't add to it",
+    source:
+      'package a\nfun Route.f(other: MutableMap<String, Any>) {\n  get("/") {\n    call.respondTemplate("h", buildMap { put("h", 1) })\n    other.apply { this["z"] = 1 }\n  }\n}',
+    views: { h: ["h:Integer"] },
+  },
+  {
+    name: "the depth limit through buildMap locals and putAll of a local chain",
+    source:
+      'package a\nfun Route.f() {\n  get("/") {\n    val d = buildMap { put("x", 1) }\n    val c = d\n    val b = c\n    call.respondTemplate("v", b)\n    val d2 = mapOf("y" to 1)\n    val c2 = d2\n    call.respondTemplate("w", buildMap { putAll(c2) })\n  }\n}',
+    views: { v: [], w: [] },
+  },
+  {
+    // Receiver-less calls count only for the model's own methods, and only as whole names.
+    name: "Kotlin calls without a receiver",
+    source:
+      'package a\n@Controller\nclass K {\n  @GetMapping("/a") fun a(model: Model): String {\n    val m = buildMap { put("x", 1) }\n    model.\n      addAttribute("dot", 1)\n    return "a"\n  }\n  @GetMapping("/b") fun b(): String {addAttribute("idx", 1); return "b"}\n  @GetMapping("/c") fun c(): String { preaddAttribute("pre", 1); return "c" }\n  fun addAttribute(k: String, v: Any) {}\n  fun preaddAttribute(k: String, v: Any) {}\n}',
+    views: { a: ["dot:Integer"], b: ["idx:Integer"], c: [] },
+  },
 ]
 
 function check({ source, views }: Case, kotlin: boolean) {
@@ -312,8 +386,13 @@ function check({ source, views }: Case, kotlin: boolean) {
     expect(
       attributes.map((a, i) => (expected[i]?.includes(":") ? `${a.name}:${a.type.raw}` : a.name)),
     ).toEqual(expected)
-    for (const a of attributes)
+    for (const a of attributes) {
+      // A name Spring derives from a type leads to the method it comes from; any other to its key.
+      if (source.startsWith(`${a.methodName}(`, a.offset)) continue
+      // A text block's name has no quote right before it, only its own text.
+      if (source.startsWith(`${a.name}"""`, a.offset)) continue
       expect(source.slice(a.offset - 1, a.offset + a.name.length + 1)).toBe(`"${a.name}"`)
+    }
   }
 }
 
@@ -354,5 +433,27 @@ describe("lone CR line breaks", () => {
       expect(typed(source).map((t) => t.split("@")[0])).toEqual(["qa:Item", "b:Item"])
       // A \r takes the place of each \n, so the offsets stay the same too.
       expect(typed(cr)).toEqual(typed(source))
+    })
+})
+
+describe("Kotlin locals declared before they are set", () => {
+  const sources = [
+    'package a\nfun Route.f() {\n  get("/") {\n    val m: Map<String, Any>\n    val k = 0\n    m = mapOf("a" to 1)\n    call.respondTemplate("v", m)\n  }\n}',
+    'package a\n@Controller\nclass K {\n  @GetMapping("/v") fun v(model: Model): String {\n    val u: User\n    u = User()\n    model.addAttribute("u", u)\n    return "v"\n  }\n}',
+  ]
+  for (const [ending, eol] of [
+    ["LF", "\n"],
+    ["CRLF", "\r\n"],
+    ["CR", "\r"],
+  ])
+    test(`a local's declared type counts, with ${ending} line breaks`, () => {
+      const typed = (text: string) =>
+        new JavaModel([parseKotlin(text.replaceAll("\n", eol), "/K.kt")])
+          .attributesForView("v")
+          .map((a) => `${a.name}:${a.type.raw}`)
+      expect(typed(sources[0])).toEqual(["a:Integer"])
+      expect(typed(sources[1])).toEqual(["u:User"])
+      // Declared nullable: the line's end, not the next line, ends the type.
+      expect(typed(sources[1].replace("val u: User", "val u: User?"))).toEqual(["u:User"])
     })
 })

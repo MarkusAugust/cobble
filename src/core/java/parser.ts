@@ -360,6 +360,28 @@ export function splitTopLevelWithOffsets(
   return parts
 }
 
+/**
+ * A Java text block's content as the compiler reads it: from after the line break that follows
+ * its opening quotes, with the indentation its lines share removed, along with where the first
+ * line's content starts in the token. Escapes are left as written.
+ */
+export function textBlock(value: string): { text: string; offset: number } {
+  const closed = value.length >= 6 && value.endsWith('"""')
+  const body = value.slice(3, closed ? -3 : undefined)
+  const opening = /^[ \t\f]*(?:\r\n|\r|\n)/.exec(body)
+  if (!opening) return { text: body, offset: 3 }
+  const lines = body.slice(opening[0].length).split(/\r\n|\r|\n/)
+  const leading = (line: string) => line.length - line.replace(/^[ \t\f]+/, "").length
+  // The closing quotes' line counts even when it holds only whitespace.
+  const significant = lines.filter((l, i) => l.trim() !== "" || (closed && i === lines.length - 1))
+  const indent = Math.min(...significant.map(leading))
+  const text = lines.map((l) => l.slice(Math.min(indent, leading(l))).replace(/[ \t\f]+$/, ""))
+  return {
+    text: text.join("\n"),
+    offset: 3 + opening[0].length + Math.min(indent, leading(lines[0])),
+  }
+}
+
 /** Parses one Java source file. */
 export function parseJava(text: string, filePath: string): JavaFile {
   return new DeclarationParser(text, filePath).parseFile()
@@ -550,7 +572,11 @@ class DeclarationParser {
       let t = this.tokens[k]
       if (t?.kind === "punct" && t.value === "{") t = this.tokens[k + 1]
       if (t?.kind !== "string" || k >= to) return undefined
-      return { text: this.unquote(t), offset: t.start + (t.value.startsWith('"""') ? 3 : 1) }
+      if (t.value.startsWith('"""')) {
+        const block = textBlock(t.value)
+        return { text: block.text, offset: t.start + block.offset }
+      }
+      return { text: this.unquote(t), offset: t.start + 1 }
     }
     const first = stringAt(from)
     if (first !== undefined) return first
