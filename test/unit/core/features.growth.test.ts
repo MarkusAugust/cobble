@@ -195,6 +195,15 @@ const CASES: [string, () => unknown, () => unknown][] = [
     ),
   ] as [string, () => unknown, () => unknown],
   [
+    // A set that reaches a loop leaves one variable there, not one more each time.
+    "the variables of many sets of one name in one loop",
+    ...([200, 2000].map((n) =>
+      prepared(`{% for x in xs %}${"{% set u = 1 %}".repeat(n)}{% endfor %}`, "", (a) =>
+        resolveVariables(a.ast, a.model),
+      ),
+    ) as [() => unknown, () => unknown]),
+  ],
+  [
     "the variables of a macro with many imports",
     ...([200, 2000].map((n) =>
       prepared(
