@@ -167,6 +167,10 @@ const CASES: [string, () => unknown, () => unknown][] = [
       `${"{% for x in xs %}{{ t }}{% set t = 1 %}".repeat(d)}${"{% endfor %}".repeat(d)}`,
     "one name set in the innermost loop, used in every loop": (d: number) =>
       `${"{% for x in xs %}{{ t }}".repeat(d)}{% set t = 1 %}${"{% endfor %}".repeat(d)}`,
+    "one name used in every loop of a macro, set in the innermost": (d: number) =>
+      `{% macro m() %}${"{% for x in xs %}{{ u }}".repeat(d)}{% set u = 1 %}${"{% endfor %}".repeat(d)}{% endmacro %}`,
+    "one name used three times in every loop of a macro, set at every end": (d: number) =>
+      `{% macro m() %}${"{% for x in xs %}{{ u }}{{ u }}{{ u }}".repeat(d)}${"{% set u = 1 %}{% endfor %}".repeat(d)}{% endmacro %}`,
     "outer names each set in a loop of their own": (d: number) =>
       `${many(d, (i) => `{% set o${i} = 0 %}`)}${many(d, (i) => `{% for x in xs %}{% set o${i} = 1 %}`)}${"{% endfor %}".repeat(d)}`,
   }).map(([shape, build]): [string, () => unknown, () => unknown] => [
