@@ -724,6 +724,75 @@ describe("a tag whose close delimiter is missing", () => {
     expect(analyze('{% extends "base.peb').model.extends).toBeFalsy()
   })
 
+  test("a valid string with a tag in it stays whole while its tag is half typed", () => {
+    for (const text of [
+      '{{ "{{" ~ name\n<p>{{ x }}</p>',
+      '{{ "{{ x }}" ~ y\n{% if a %}{% endif %}',
+      "{% set t = '{% if a %}' ~ y\n  <p>{% if a %}{% endif %}</p>",
+    ]) {
+      const r = parse(text)
+      expect(
+        r.tokens.filter((t) => t.kind === "string" && t.unterminated),
+        text,
+      ).toEqual([])
+      expect(
+        r.diagnostics.map((d) => d.code),
+        text,
+      ).toEqual(["E001"])
+    }
+    // A string whose first delimiter is its tag's own close is still cut: that is the stray quote
+    // in `{{ "abc }}</p><a href="/x">`. So is one that reaches another tag on its own line.
+    for (const text of [
+      '{{ "}}" | \n<p>{{ x }}</p>',
+      '{{ "{{" ~ name <p>{{ x }}</p>',
+      // The line break here is in a string in the rest of the tag, which is HTML.
+      '<a class="{%x">{{ a }}{% if b %} <i class="c" title="d">*</i>{% endif %}\n<b id="e{{ f }}">',
+      // A custom tag takes any tokens, so HTML after a `{%` typed before it never ends one.
+      '<input value="x"\n{%   class="i{% if b %} j{% endif %}"\n  data-x="y" {{ z }}>',
+    ]) {
+      expect(parse(text).tokens.find((t) => t.kind === "string")?.unterminated, text).toBe(true)
+    }
+  })
+
+  test("an interpolation left open before tags in attribute values", () => {
+    checkHalfTyped(
+      '<a class="{% if b %}c{% endif %}">x</a>\n{% block b %}{% endblock %}',
+      0,
+      '{% set a = "x #{y',
+    )
+    checkHalfTyped(
+      '\n<a class="{% if b %}c{% endif %}">x</a>\n{% block b %}{% endblock %}',
+      0,
+      '{% set a = "x #{y',
+    )
+  })
+
+  test("an end tag without its `%}` closes its block when no later end tag would", () => {
+    const ifText = "{% if a %}\n  <p>x</p>\n{% endif"
+    const r = parse(ifText)
+    expect(r.diagnostics.map((d) => d.code)).toEqual(["E001"])
+    expect((r.ast.body[0] as ast.IfStatement).closeRange).toEqual({
+      start: ifText.indexOf("{% endif"),
+      end: ifText.length,
+    })
+    const block = parse("{% block content %}x{% endblock content").ast.body[0] as ast.BlockStatement
+    expect(block.endName?.name).toBe("content")
+    const list = parse(
+      "<ul>{% for i in x %}\n<li></li>\n{% endfor\n</ul>\n{% block b %}{% endblock %}",
+    )
+    expect(list.diagnostics.map((d) => d.code)).toEqual(["E001"])
+    expect(list.ast.body.map((n) => n.type)).toEqual(["Text", "For", "Text", "Block"])
+    // A later end tag with its `%}` closes the block, and the one being typed is inert.
+    const typed = parse("{% if a %}x{% endif\ny{% endif %}")
+    expect(typed.diagnostics.map((d) => d.code)).toEqual(["E001"])
+    expect(typed.ast.body.map((n) => n.type)).toEqual(["If"])
+    expect((typed.ast.body[0] as ast.IfStatement).closeRange?.start).toBe(21)
+    // So is one inside a nested block of the same kind that a later end tag closes.
+    expect(codes("{% if a %}{% if b %}x{% endif\n{% endif %}{% endif %}")).toEqual(["E001"])
+    // A stray end tag being typed is reported where it is, without closing anything.
+    expect(codes("<p>{% endif\n</p>")).toEqual(["E001", "E003"])
+  })
+
   test("a comment ends an unclosed tag too", () => {
     checkHalfTyped("<p>{# note #}</p>{% block b %}{% endblock %}", 3, "{{ x.")
     expect(parse("{{ x.{# note #}").ast.body.map((n) => n.type)).toEqual(["Print", "Comment"])
