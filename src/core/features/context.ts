@@ -1,6 +1,6 @@
 import type { Analysis } from "../analysis"
 import type { Range } from "../ast"
-import type { Token } from "../lexer"
+import { lex, type Token } from "../lexer"
 
 export type CompletionContext =
   | { kind: "outside" }
@@ -32,8 +32,17 @@ interface RegionTokens {
   tokens: Token[]
 }
 
-/** Finds the print/execute region containing the offset and its tokens, descending into interpolations. */
-export function regionTokensAt(tokens: Token[], offset: number): RegionTokens | null {
+/**
+ * Finds the print/execute region containing the offset and its tokens, descending into
+ * interpolations. With the text, a tag left without its close delimiter that the lexer ended on
+ * its first line, because a tag follows on a later line, also contains the offsets up to that
+ * tag: what is typed on its later lines is lexed again, up to the offset, as part of it.
+ */
+export function regionTokensAt(
+  tokens: Token[],
+  offset: number,
+  text?: string,
+): RegionTokens | null {
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i]
     if (t.kind !== "printOpen" && t.kind !== "executeOpen") continue
@@ -48,12 +57,21 @@ export function regionTokensAt(tokens: Token[], offset: number): RegionTokens | 
     // For an unclosed block the region runs to the next region start or the end of text.
     const endLimit = closed ? close.start : Number.POSITIVE_INFINITY
     if (offset > endLimit) {
-      i = j
-      continue
+      const next = tokens.slice(j + 1, j + 3).find((n) => n.kind !== "text")
+      if (text === undefined || close.value !== "" || next === undefined || offset > next.start) {
+        i = j
+        continue
+      }
+      inner.length = 0
+      for (const n of lex(text.slice(t.start, offset)).tokens.slice(1)) {
+        if (n.kind === "eof" || n.kind === closeKind) break
+        inner.push(shift(n, t.start))
+      }
     }
     // Interpolation inside a double-quoted string?
     for (const s of inner) {
-      if (s.kind === "string" && s.parts && offset > s.start && offset < s.end) {
+      const inString = offset < s.end || (s.unterminated && offset === s.end)
+      if (s.kind === "string" && s.parts && offset > s.start && inString) {
         for (const p of s.parts) {
           if (p.kind === "expr" && offset >= p.start + 2 && offset <= p.end) {
             const nested = regionTokensAt(
@@ -75,6 +93,29 @@ export function regionTokensAt(tokens: Token[], offset: number): RegionTokens | 
   return null
 }
 
+/** A token lexed from a slice of the text, moved to where the slice starts. */
+function shift(t: Token, by: number): Token {
+  return {
+    ...t,
+    start: t.start + by,
+    end: t.end + by,
+    ...(t.parts
+      ? {
+          parts: t.parts.map((p) =>
+            p.kind === "text"
+              ? { ...p, start: p.start + by, end: p.end + by }
+              : {
+                  ...p,
+                  start: p.start + by,
+                  end: p.end + by,
+                  tokens: p.tokens.map((x) => shift(x, by)),
+                },
+          ),
+        }
+      : {}),
+  }
+}
+
 /** The identifier fragment ending at the offset, plus the range to replace. */
 function currentWord(text: string, offset: number): { prefix: string; replaceRange: Range } {
   let start = offset
@@ -90,7 +131,7 @@ function tokensBefore(tokens: Token[], wordStart: number): Token[] {
 /** Determines what kind of completion applies at the offset. */
 export function completionContext(analysis: Analysis, offset: number): CompletionContext {
   const { text, tokens } = analysis
-  const region = regionTokensAt(tokens, offset)
+  const region = regionTokensAt(tokens, offset, text)
   if (!region) return { kind: "outside" }
   const word = currentWord(text, offset)
   const before = tokensBefore(region.tokens, word.replaceRange.start)
@@ -261,7 +302,7 @@ export interface ActiveCall {
  * still typing, when the AST has no complete call node yet.
  */
 export function activeCallAt(analysis: Analysis, offset: number): ActiveCall | null {
-  const region = regionTokensAt(analysis.tokens, offset)
+  const region = regionTokensAt(analysis.tokens, offset, analysis.text)
   if (!region) return null
   const before = region.tokens.filter((t) => t.end <= offset)
   let depth = 0

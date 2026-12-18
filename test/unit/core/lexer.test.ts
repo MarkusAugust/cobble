@@ -272,6 +272,23 @@ describe("lexer", () => {
     expect(last(rejected)).toMatchObject({ value: "q }}</p>{{ y }}", unterminated: true })
   })
 
+  test("a string with an interpolation left open ends at its line break before a tag", () => {
+    const r = lex('{{ "Hi #{user.\n<p>{% if a %}{% endif %}')
+    expect(r.tokens[1]).toMatchObject({ kind: "string", start: 3, end: 14, unterminated: true })
+    expect(r.tokens[2]).toMatchObject({ kind: "printClose", value: "", start: 14 })
+    expect(r.diagnostics.map((d) => [d.code, d.start])).toEqual([
+      ["E001", 7],
+      ["E001", 3],
+      ["E001", 0],
+    ])
+  })
+
+  test("an interpolation in a string being cut ends at its tag's delimiter", () => {
+    const r = lex('{{ "Hi #{user. }}\n\n')
+    expect(r.tokens[1]).toMatchObject({ kind: "string", start: 3, end: 15, unterminated: true })
+    expect(r.tokens[2]).toMatchObject({ kind: "printClose", value: "}}", start: 15 })
+  })
+
   test("a custom tag may take a string followed by a word", () => {
     expect(lex('{% mytag "a%}" foo %}').diagnostics).toEqual([])
     expect(lex('{% mytag "a%}" foo %}').tokens[2]).toMatchObject({ kind: "string", value: "a%}" })
