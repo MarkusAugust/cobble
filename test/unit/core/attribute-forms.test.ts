@@ -188,6 +188,46 @@ const JAVA: Case[] = [
       'package a;\n@Controller\nclass C {\n  @GetMapping("/a") String a(Model model) {\n    addAttribute("helper", 1);\n    model.\n      addAttribute("dot", 1);\n    return "a";\n  }\n  void addAttribute(String k, Object v) {}\n}',
     views: { a: ["dot:Integer"] },
   },
+  {
+    // The statements in an `if` are the initializer's own; a lambda's or a class's are not.
+    name: "puts in control flow inside a double-brace initializer",
+    source: javaClass(
+      '  void f(Context ctx, boolean c, List<String> l) {\n    ctx.render("v", new HashMap<String, Object>() {{\n      put("a", 1);\n      if (c) { put("x", 1); } else { put("y", 2); }\n      for (String s : l) { put("f", s); }\n      try { put("t", 1); } finally { put("u", 1); }\n      l.forEach(s -> { put("z", s); });\n      Runnable r = new Runnable() { public void run() { put("w", 1); } };\n    }});\n  }',
+    ),
+    views: { v: ["a:Integer", "x:Integer", "y:Integer", "f:String", "t:Integer", "u:Integer"] },
+  },
+  {
+    name: "the depth limit through a double-brace local, and within it",
+    source:
+      'package a;\nclass C {\n  void f(Context ctx) {\n    Map<String, Object> d = new HashMap<String, Object>() {{ put("x", 1); }};\n    Map<String, Object> c = d;\n    Map<String, Object> b = c;\n    ctx.render("v", b);\n  }\n}\n\nclass D {\n  void f(Context ctx) {\n    Map<String, Object> d = new HashMap<String, Object>() {{ put("x", 1); }};\n    Map<String, Object> c = d;\n    ctx.render("v", c);\n    ctx.render("w", d);\n  }\n}',
+    views: { v: ["x:Integer"], w: ["x:Integer"] },
+  },
+  {
+    name: "a raw reactive type, and one of a class whose name starts with two capitals",
+    source:
+      "package a;\n@ControllerAdvice\nclass G {\n  @ModelAttribute Mono raw() { return null; }\n  @ModelAttribute Mono<URL> url() { return null; }\n}",
+    views: { any: ["objectMono:Mono", "URLMono:Mono<URL>"] },
+  },
+  {
+    // Trailing spaces go, the closing quotes' line counts for the indentation, blank lines
+    // don't, and spaces before the opening line break are allowed.
+    name: "Java text blocks as the compiler reads them",
+    source:
+      'package a;\n@ControllerAdvice\nclass G {\n  @ModelAttribute("""\n      a   """) A a() { return null; }\n  @ModelAttribute("""\n      b\n    """) B b() { return null; }\n  @ModelAttribute("""\n    c\n\n    """) C c() { return null; }\n  @ModelAttribute("""   \n    d""") D d() { return null; }\n}',
+    views: { any: ["a:A", "  b\n:B", "c\n\n:C", "d:D"] },
+  },
+  {
+    name: "Java text blocks in files with CRLF and lone CR line breaks",
+    source:
+      'package a;\r\n@ControllerAdvice\r\nclass G {\r\n  @ModelAttribute("""\r\n      e""") E e() { return null; }\r\n  @ModelAttribute("""\r\n      f\r\n      g""") F f() { return null; }\r\n}\r',
+    views: { any: ["e:E", "f\ng:F"] },
+  },
+  {
+    name: "a Java text block in a file with lone CR line breaks",
+    source:
+      'package a;\r@ControllerAdvice\rclass G {\r  @ModelAttribute("""\r      f\r      g""") F f() { return null; }\r}\r',
+    views: { any: ["f\ng:F"] },
+  },
 ]
 
 const KOTLIN: Case[] = [
@@ -375,6 +415,45 @@ const KOTLIN: Case[] = [
       'package a\n@Controller\nclass K {\n  @GetMapping("/a") fun a(model: Model): String {\n    val m = buildMap { put("x", 1) }\n    model.\n      addAttribute("dot", 1)\n    return "a"\n  }\n  @GetMapping("/b") fun b(): String {addAttribute("idx", 1); return "b"}\n  @GetMapping("/c") fun c(): String { preaddAttribute("pre", 1); return "c" }\n  fun addAttribute(k: String, v: Any) {}\n  fun preaddAttribute(k: String, v: Any) {}\n}',
     views: { a: ["dot:Integer"], b: ["idx:Integer"], c: [] },
   },
+  {
+    name: "puts in control flow inside buildMap and apply, but not in lambdas",
+    source: route(
+      '    call.respondTemplate("v", buildMap {\n      put("a", 1)\n      if (c) { put("x", 1) } else { put("y", 2) }\n      when (k) { 1 -> { put("w", 1) } else -> put("e", 1) }\n      for (s in l) { this["f"] = s }\n      l.forEach { put("z", it) }\n      run { put("r", 1) }\n    })\n    call.respondTemplate("u", mutableMapOf<String, Any>().apply { try { put("t", 1) } catch (e: Exception) { put("c", 1) } })',
+    ),
+    views: {
+      v: ["a:Integer", "x:Integer", "y:Integer", "w:Integer", "e:Integer", "f"],
+      u: ["t:Integer", "c:Integer"],
+    },
+  },
+  {
+    name: "block edge cases: nested puts, indexing, another receiver, and more map builders",
+    source:
+      'package a\nfun Route.f(other: MutableMap<String, Any>, arr: IntArray) {\n  get("/") {\n    val d = mutableMapOf<String, Any>().apply { put("x", 1) }\n    val c = d\n    val b = c\n    call.respondTemplate("v", b)\n    call.respondTemplate("w", buildMap { put("a", 1); println(put("p", 2)) })\n    call.respondTemplate("u", buildMap { val v = arr[0]; put("q", 1) })\n    call.respondTemplate("t", buildMap<String, Any?> { this["k"] = put("r", 2) })\n    call.respondTemplate("s", buildMap<String, Any?> { put("m", put("n", 1)) })\n    with(other) { call.respondTemplate("o", mutableMapOf<String, Any>().also { put("y", 1); it.put("z", 1) }) }\n    call.respondTemplate("h", hashMapOf("h" to 1))\n    call.respondTemplate("j", sortedMapOf("j" to 1))\n    call.respondTemplate("l", java.util.Map.of("l", 1))\n  }\n}',
+    views: {
+      v: [],
+      w: ["a:Integer"],
+      u: ["q:Integer"],
+      t: ["k:Object"],
+      s: ["m:Object"],
+      o: ["z:Integer"],
+      h: ["h:Integer"],
+      j: ["j:Integer"],
+      l: ["l:Integer"],
+    },
+  },
+  {
+    name: "Collections.singletonMap from Kotlin",
+    source:
+      'package a\nfun Route.f() {\n  get("/") { call.respondTemplate("v", Collections.singletonMap("a", 1)) }\n}',
+    views: { v: ["a:Integer"] },
+  },
+  {
+    // The declaration nearest before the use counts, as a later one shadows an earlier one.
+    name: "a local declared on one line with a semicolon, and one declared again later",
+    source:
+      'package a\n@Controller\nclass K {\n  @GetMapping("/a") fun a(model: Model, c: Boolean): String {\n    val u: User; u = User()\n    model.addAttribute("u", u)\n    if (c) { val w: Account }\n    val w = User()\n    model.addAttribute("w", w)\n    return "a"\n  }\n}\nclass User\nclass Account',
+    views: { a: ["u:User", "w:User"] },
+  },
 ]
 
 function check({ source, views }: Case, kotlin: boolean) {
@@ -389,8 +468,9 @@ function check({ source, views }: Case, kotlin: boolean) {
     for (const a of attributes) {
       // A name Spring derives from a type leads to the method it comes from; any other to its key.
       if (source.startsWith(`${a.methodName}(`, a.offset)) continue
-      // A text block's name has no quote right before it, only its own text.
-      if (source.startsWith(`${a.name}"""`, a.offset)) continue
+      // A text block's name has no quote right before it: it starts the block's first line.
+      const textBlock = /"""[ \t\f]*(?:\r\n|\r|\n)[ \t\f]*$/.test(source.slice(0, a.offset))
+      if (textBlock && source.startsWith(a.name.split("\n")[0], a.offset)) continue
       expect(source.slice(a.offset - 1, a.offset + a.name.length + 1)).toBe(`"${a.name}"`)
     }
   }

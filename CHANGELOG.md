@@ -32,8 +32,9 @@ picks up changed custom tags and new workspace folders straight away.
     `.addAttribute(…)`, `.addAllAttributes(…)` or `.mergeAttributes(…)` add to it;
   - a map filled by Java's double-brace initialisation, `new HashMap<>() {{ put("k", v); }}`,
     by Kotlin's `buildMap { put("k", v); this["j"] = w }`, or in `.apply { … }` or
-    `.also { it.put(…) }`, gives those keys, and `Pair("k", v)` counts as an entry beside
-    `"k" to v`;
+    `.also { it.put(…) }`, gives those keys, also from inside `if`, `else`, `for`, `while`,
+    `try` and `when` blocks there, but not from lambdas or nested maps, and `Pair("k", v)` counts
+    as an entry beside `"k" to v`;
   - in Kotlin, `ModelAndView("v").apply { addObject("k", v) }`, `model.apply { addAttribute(…) }`
     and `with(model) { addAttribute(…) }` add their attributes;
   - named arguments are read, as in Ktor's `PebbleContent(template = "index.peb", model = …)` and
@@ -110,6 +111,8 @@ picks up changed custom tags and new workspace folders straight away.
   gives an attribute set from it the type `User` instead of `val`.
 - A name given as a Java text block, as in `@ModelAttribute("""` and `user"""` on the next line,
   is `user`, without the line break and indentation before it.
+- A local variable declared more than once, as in a block and again after it, takes the type of
+  the declaration nearest before its use instead of the first one.
 - The type of a local variable whose name holds a `$`, such as `u$1`, is found.
 - A method that adds thousands of attributes, or passes one map many times, and a view rendered
   by thousands of controllers, are read in time that grows in proportion to their number, as
