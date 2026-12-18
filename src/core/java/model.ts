@@ -94,6 +94,86 @@ const NO_PROPERTIES = new Set([
 
 const lowerFirst = (s: string) => (s ? s[0].toLowerCase() + s.slice(1) : s)
 
+/** Collection types Spring names after their element, as `categoryList` for `List<Category>`. */
+const NAMED_BY_ELEMENT = new Set([
+  "Collection",
+  "List",
+  "Set",
+  "SortedSet",
+  "NavigableSet",
+  "Queue",
+  "Deque",
+  "ArrayList",
+  "LinkedList",
+  "Vector",
+  "Stack",
+  "HashSet",
+  "LinkedHashSet",
+  "TreeSet",
+  "EnumSet",
+  "ArrayDeque",
+  "PriorityQueue",
+  "CopyOnWriteArrayList",
+  "MutableList",
+  "MutableSet",
+  "MutableCollection",
+])
+/** Kotlin's primitive arrays, which are Java's arrays of the primitive. */
+const PRIMITIVE_ARRAYS: Record<string, string> = {
+  IntArray: "int",
+  LongArray: "long",
+  ShortArray: "short",
+  ByteArray: "byte",
+  CharArray: "char",
+  FloatArray: "float",
+  DoubleArray: "double",
+  BooleanArray: "boolean",
+}
+/** Types Spring's reactive adapters unwrap: `Mono<Account>` is named `accountMono`. */
+const REACTIVE = new Set([
+  "Mono",
+  "Flux",
+  "Publisher",
+  "Flowable",
+  "Observable",
+  "Single",
+  "Maybe",
+  "CompletableFuture",
+  "CompletionStage",
+  "Flow",
+  "Deferred",
+  "Uni",
+  "Multi",
+])
+
+/** A class's short name as a bean property, as `Introspector.decapitalize` gives it: `URL` stays. */
+const decapitalize = (s: string) => (/^\p{Lu}\p{Lu}/u.test(s) ? s : lowerFirst(s))
+
+/**
+ * The name Spring gives an unnamed `@ModelAttribute` method's value or parameter, as its
+ * `Conventions` does: a collection or array is named after its element with `List` added, a
+ * reactive type after its value with the wrapper's name added, and anything else after its class.
+ * Undefined when the element type isn't written, which Spring only learns from the value.
+ */
+function conventionName(type: JavaType): string | undefined {
+  if (type.name === "Array") {
+    const element = type.args[0]
+    return element ? `${decapitalize(element.name)}List` : undefined
+  }
+  if (PRIMITIVE_ARRAYS[type.name]) return `${PRIMITIVE_ARRAYS[type.name]}List`
+  if (NAMED_BY_ELEMENT.has(type.name)) {
+    const element = type.args[0]
+    return element && element.raw !== "?" ? `${decapitalize(element.name)}List` : undefined
+  }
+  if (REACTIVE.has(type.name)) {
+    const value = type.args[0]
+    if (!value || value.raw === "?") return undefined
+    const name = conventionName(value)
+    return name === undefined ? undefined : `${name}${type.name}`
+  }
+  return decapitalize(type.name)
+}
+
 /**
  * Everything the language server wants to know from Java sources: Spring controllers and the
  * templates they render with which model attributes, bean properties, and Pebble extensions.
@@ -327,7 +407,8 @@ export class JavaModel {
           }
           continue
         }
-        const name = modelAttr.value ?? lowerFirst(m.returnType.name)
+        const name = modelAttr.value ?? conventionName(m.returnType)
+        if (name === undefined) continue
         const attr: TemplateAttribute = {
           name,
           type: m.returnType,
@@ -761,9 +842,10 @@ export class JavaModel {
     }
     for (const p of method.params) {
       const ann = p.annotations.find((a) => a.name === "ModelAttribute")
-      if (ann)
+      const name = ann && (ann.value ?? conventionName(p.type))
+      if (name !== undefined)
         add({
-          name: ann.value ?? lowerFirst(p.type.name),
+          name,
           type: p.type,
           className: cls.name,
           methodName: method.name,
