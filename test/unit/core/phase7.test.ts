@@ -113,6 +113,28 @@ describe("code actions", () => {
     const inline = actionsFor("x {% for i in x %}{{ i }}")
     expect(inline[0].kind === "edit" && inline[0].edits[0].newText).toBe("{% endfor %}")
   })
+  test("each of several unclosed tags and wrong endblock names gets its own fix", () => {
+    const fixes = (text: string) =>
+      actionsFor(text).map((x) =>
+        x.kind === "edit"
+          ? `${x.diagnostic.code} ${x.title} ${x.edits.map((e) => `${e.start}-${e.end} ${JSON.stringify(e.newText)}`)}`
+          : `${x.diagnostic.code} ${x.title}`,
+      )
+    expect(
+      fixes(
+        "{% block a %}{% endblock b %}\r\n\t {% for x in xs %}\r\n<p>{% if x %}{% block c %}x{% endblock d %}",
+      ),
+    ).toEqual([
+      `E004 Rename to 'endblock a' 25-26 "a"`,
+      `E004 Rename to 'endblock c' 91-92 "c"`,
+      `E005 Insert {% endif %} 95-95 "{% endif %}"`,
+      `E005 Insert {% endfor %} 95-95 "\\r\\n\\t {% endfor %}\\r\\n"`,
+    ])
+    expect(fixes("a\r  {% macro m() %}\r{% filter upper %}")).toEqual([
+      `E005 Insert {% endfilter %} 38-38 "\\r{% endfilter %}\\r"`,
+      `E005 Insert {% endmacro %} 38-38 "\\r  {% endmacro %}\\r"`,
+    ])
+  })
   test("a missing end tag is inserted with the file's own line breaks", () => {
     const apply = (text: string) => {
       const [action] = actionsFor(text)
