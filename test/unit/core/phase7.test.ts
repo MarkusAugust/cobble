@@ -5,6 +5,7 @@ import {
   codeActions,
   completions,
   diagnostics,
+  LINKED_NAME_PATTERN,
   linkedEditingRanges,
   TemplateGraph,
 } from "../../../src/core"
@@ -41,6 +42,14 @@ describe("auto close", () => {
     expect(
       linkedEditingRanges(cursor("{% block content %}x{% endblock %}§").analysis, 10),
     ).toBeNull()
+  })
+  test("the word pattern for linked editing matches whole block names without the u flag", () => {
+    // VS Code's language client builds the pattern with `new RegExp(pattern)`, with no flags.
+    // Linked editing stops as soon as the typed name no longer matches it as a whole.
+    const word = new RegExp(`^(?:${LINKED_NAME_PATTERN})$`)
+    for (const name of ["content", "card_body", "cZard_body", "b2", "_x", "blokk_æøå", "café"])
+      expect(word.test(name)).toBe(true)
+    for (const name of ["", "2b", "a b", "a-b", "a%}", "{%"]) expect(word.test(name)).toBe(false)
   })
 })
 

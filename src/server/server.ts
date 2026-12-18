@@ -40,6 +40,7 @@ import {
   documentSymbols,
   foldingRanges,
   hasPebble,
+  LINKED_NAME_PATTERN,
   linkedEditingRanges,
   listTemplates,
   noTypes,
@@ -618,7 +619,7 @@ connection.languages.onLinkedEditingRange(async (params): Promise<LinkedEditingR
   if (!result) return null
   const ranges = linkedEditingRanges(result.analysis, doc.offsetAt(params.position))
   if (!ranges) return null
-  return { ranges: ranges.map((r) => toLspRange(doc, r)), wordPattern: "[\\p{L}_][\\p{L}\\p{N}_]*" }
+  return { ranges: ranges.map((r) => toLspRange(doc, r)), wordPattern: LINKED_NAME_PATTERN }
 })
 
 connection.onCodeAction(async (params): Promise<CodeAction[]> => {
