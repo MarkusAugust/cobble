@@ -73,6 +73,14 @@ const SHAPES: Record<string, (n: number) => string> = {
     java(
       `    Map<String, Object> m = new HashMap<>();\n${numbered(n, (i) => `    m.put("k${i}", ${i});\n`)}${"    model.addAllAttributes(m);\n".repeat(n)}`,
     ),
+  "many handlers rendering one view": (n) =>
+    `package a;\n@Controller\nclass C {\n${numbered(n, (i) => `  @GetMapping("/${i}") String h${i}(Model model) { model.addAttribute("a${i}", 1); return "v"; }\n`)}}`,
+  "many controllers rendering one view": (n) =>
+    numbered(
+      n,
+      (i) =>
+        `@Controller\nclass C${i} {\n  @GetMapping("/${i}") String h(Model model) { model.addAttribute("a${i}", 1); return "v"; }\n}\n`,
+    ),
   "many Kotlin pairs after comments": (n) =>
     kotlin(
       `    model.addAllAttributes(mapOf(${numbered(n, (i) => `/* c */ "a${i}" to ${i}, `)}"z" to 0))\n`,

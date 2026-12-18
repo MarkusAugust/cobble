@@ -102,6 +102,8 @@ export class JavaModel {
   readonly classes = new Map<string, JavaClass[]>()
   readonly byFqn = new Map<string, JavaClass>()
   private readonly viewAttributes = new Map<string, TemplateAttribute[]>()
+  /** The names in `viewAttributes`, per view. */
+  private readonly viewAttributeNames = new Map<string, Set<string>>()
   private readonly globalAttributes: TemplateAttribute[] = []
   readonly extensions: JavaExtensionEntry[] = []
 
@@ -310,8 +312,6 @@ export class JavaModel {
       (a) => a.name === "RestController" || a.name === "ResponseBody",
     )
     const classLevelModel: TemplateAttribute[] = []
-    /** Names already listed for each view this class renders. */
-    const viewNames = new Map<string, Set<string>>()
     for (const m of cls.methods) {
       const modelAttr = m.annotations.find((a) => a.name === "ModelAttribute")
       if (
@@ -387,11 +387,8 @@ export class JavaModel {
       }
       for (const [view, attributes] of perView) {
         const list = this.viewAttributes.get(view) ?? []
-        let names = viewNames.get(view)
-        if (!names) {
-          names = new Set(list.map((a) => a.name))
-          viewNames.set(view, names)
-        }
+        const names = this.viewAttributeNames.get(view) ?? new Set<string>()
+        this.viewAttributeNames.set(view, names)
         for (const a of attributes) {
           if (names.has(a.name)) continue
           names.add(a.name)
@@ -515,7 +512,9 @@ export class JavaModel {
       MAP_KEEP.lastIndex = next
       const keep = MAP_KEEP.exec(masked)
       if (keep) {
-        next += keep[0].length
+        const close = closingParen(masked, next + keep[0].length - 1)
+        if (close === -1 || close >= arg.end) return []
+        next = close + 1
         continue
       }
       MAP_PLUS.lastIndex = next
@@ -558,7 +557,8 @@ export class JavaModel {
   /** The entry of a Kotlin pair `"k" to v` that makes up `arg`, if it is one. */
   private pairEntry(method: JavaMethod, arg: Arg): MapEntry | undefined {
     const { code } = this.body(method)
-    const pair = /^("[^"]*")(\s+to\s+)[\s\S]/.exec(code.slice(arg.start, arg.end))
+    // `to` is an infix call, which needs no space after a string: `"a"to 1`.
+    const pair = /^("[^"]*")(\s*to(?![\p{L}\p{N}_])\s*)[\s\S]/u.exec(code.slice(arg.start, arg.end))
     if (!pair) return undefined
     const valueStart = arg.start + pair[1].length + pair[2].length
     return {
@@ -1106,8 +1106,11 @@ const MAP_COPY = new RegExp(
   String.raw`(?:new\s+)?(?:java\.util\.)?(?:HashMap|LinkedHashMap|TreeMap|ConcurrentHashMap)\s*(?:${TYPE_ARGS}\s*)?\(|(?:java\.util\.)?(?:Map|ImmutableMap)\s*\.\s*copyOf\s*\(`,
   "y",
 )
-/** After a map: a call that gives a map with the same keys, such as `.toMutableMap()`. */
-const MAP_KEEP = /\s*\??\.\s*(?:toMap|toMutableMap|toSortedMap)\s*\(\s*\)/y
+/**
+ * After a map, up to its `(`: a call that gives a map with at least the same keys, such as
+ * `.toMutableMap()`, or `.toMap(destination)`, which puts them into the destination.
+ */
+const MAP_KEEP = /\s*\??\.\s*(?:toMap|toMutableMap|toSortedMap)\s*\(/y
 /** How many brackets around a pair added to a map are taken off. */
 const MAX_PAIR_BRACKETS = 3
 /** After a local map's name: Kotlin's `+=`, which adds a map or a pair to it. */
