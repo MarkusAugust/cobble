@@ -40,6 +40,10 @@ picks up changed custom tags and new workspace folders straight away.
   - named arguments are read, as in Ktor's `PebbleContent(template = "index.peb", model = …)` and
     Javalin's `ctx.render(filePath = "index.peb", model = …)`.
 
+### Changed
+- `_context` is offered and highlighted outside macros, where it is the template's context.
+  Inside a macro it exists only as a parameter of that name, as in Pebble.
+
 ### Fixed
 - A tag, string or interpolation left open while typing no longer swallows the rest of the file.
   A tag whose `}}` or `%}` is missing, like `{{ user.` or `{% if a`, ends before the next `{{`,
@@ -188,16 +192,17 @@ picks up changed custom tags and new workspace folders straight away.
     only when a parameter has that name; a parameter's default sees the parameters before it.
     `alias.macro()` calls inside a macro through the template's alias are no longer highlighted
     or listed as references;
-  - `_context` is offered and highlighted outside macros, where it is the template's context;
   - several `set`s of one name in one scope are one variable, so references and rename cover
     `{% set total = 0 %}`, every `{% set total = total + v %}` and every use, including a use
     early in a loop body that reads, on the next round, what a later `set` in the body wrote;
   - only for loops, macros and embeds have scopes: a `set` in an `if` or a `block` writes to the
-    scope around it, and one in a loop body changes a variable that exists outside the loop,
-    else it belongs to the loop; a `set` in an embed stays in the embed;
-  - an alias imported in a loop or a macro is visible only there, from the import on;
-  - in a template that extends another, blocks see all its top-level `set`s, and a `set` that
-    is not at the top level never runs there.
+    scope around it, and one in a loop body or an embed changes a variable that exists outside
+    it, while a new name stays in the loop or the embed;
+  - an alias imported in a loop, a macro or an embed is visible only there, from the import on,
+    and in a loop also before the import on the next round;
+  - in a template that extends another, blocks see all its top-level `set`s, and `set`s in a
+    top-level `if`, `for` or `filter` never run, since Pebble runs only the top-level `set`s and
+    imports of such a template.
 
 ## [1.0.3] - 2026-10-05
 

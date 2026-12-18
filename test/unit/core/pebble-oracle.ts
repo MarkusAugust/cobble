@@ -135,7 +135,21 @@ export function runPebble(analysis: Analysis): Runs {
     { id: "globals", local: false, vars: new Map([["_context", "context"]]) },
     { id: "template", local: false, vars: new Map() },
   ]
-  body(analysis.ast.body, [template])
+  const top = analysis.ast.body
+  if (top.some((n) => n.type === "Extends")) {
+    // A child template runs only its top-level sets and imports; the parent renders its blocks
+    // afterwards, each from there.
+    const after = body(
+      top.filter((n) => n.type === "Set" || n.type === "Import"),
+      [template],
+    )
+    ast.walk(top, (n, parents) => {
+      const owned = parents.some(
+        (p) => p.type === "Block" || p.type === "Macro" || p.type === "Embed",
+      )
+      if (n.type === "Block" && !owned) body(n.body, after.map(copy))
+    })
+  } else body(top, [template])
   ast.walk(analysis.ast.body, (n) => {
     if (n.type !== "Macro") return
     const local: Frame = { id: `macro${n.range.start}`, local: true, vars: new Map() }

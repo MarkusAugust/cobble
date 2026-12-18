@@ -202,7 +202,11 @@ interface Loop {
    * variable that exists by then, if one does.
    */
   sets: Map<string, VariableBinding[]>
-  assigned: Set<string>
+  /**
+   * Names the body set in scopes outside the loop, with the outermost depth: with the names in
+   * the loop's own scope, the only ones the next round can read differently.
+   */
+  outside: Map<string, number>
 }
 
 /** What `scopeAt` gives, gathered where the walk passes the offset. */
@@ -277,6 +281,8 @@ class ScopeWalk {
   /** Imports inside a loop or a macro, which put their alias where they run. */
   private readonly nestedImports = new Set<ast.Node>()
   private readonly importOf = new Map<ast.Node, ImportInfo>()
+  /** Blocks of a child template walked on their own, after the statement around them. */
+  private readonly deferred = new Set<ast.Node>()
 
   constructor(
     private readonly template: ast.Template,
@@ -288,11 +294,14 @@ class ScopeWalk {
     const root = this.push(false)
     this.put(root, { name: "_context", kind: "context", detail: "the template's context" })
     walk(this.template.body, (node, parents) => {
-      if (node.type === "Import" && parents.some((p) => p.type === "For" || p.type === "Macro"))
+      if (
+        node.type === "Import" &&
+        parents.some((p) => p.type === "For" || p.type === "Macro" || p.type === "Embed")
+      )
         this.nestedImports.add(node)
     })
     for (const imp of this.model.imports) this.importOf.set(imp.ref.statement, imp)
-    // Aliases imported anywhere else: visible in the whole template, as before.
+    // Aliases imported outside loops, macros and embeds: visible in the whole template.
     for (const imp of this.model.imports)
       if (imp.kind === "import" && imp.alias && !this.nestedImports.has(imp.ref.statement))
         this.introduce(root, this.aliasOf(imp))
@@ -305,9 +314,28 @@ class ScopeWalk {
       for (const node of body) if (first(node)) this.node(node, this.probing(node))
       for (const node of body) {
         if (first(node)) continue
+        // A block inside a top-level for, if or filter: that statement never runs, and the
+        // parent renders the block from the template's variables.
+        // Blocks in a macro or an embed belong to them.
+        const blocks: ast.Node[] = []
+        if (node.type !== "Macro" && node.type !== "Embed")
+          for (const child of childBodies(node))
+            walk(child, (n, parents) => {
+              const owned = parents.some(
+                (p) => p.type === "Block" || p.type === "Macro" || p.type === "Embed",
+              )
+              if (n.type === "Block" && !owned) blocks.push(n)
+            })
+        const reached = blocks.find((b) => this.probing(b))
+        for (const b of blocks) this.deferred.add(b)
         const mark = this.log.length
-        this.node(node, this.probing(node))
+        this.node(node, !reached && this.probing(node))
         this.restore(mark)
+        for (const b of blocks) {
+          this.deferred.delete(b)
+          this.node(b, b === reached)
+          this.restore(mark)
+        }
       }
       if (probe) this.capture()
     } else this.body(body, probe)
@@ -442,7 +470,8 @@ class ScopeWalk {
     this.put(target, { name: name.name, kind: "set", range: name.range, binding })
     const loop = this.loops[this.loops.length - 1]
     if (loop && loop.macros === this.macros) {
-      loop.assigned.add(name.name)
+      if (target.depth < loop.frame.depth)
+        loop.outside.set(name.name, Math.min(target.depth, loop.outside.get(name.name) ?? Infinity))
       if (!existing) {
         const sets = loop.sets.get(name.name)
         if (sets) sets.push(binding)
@@ -497,7 +526,12 @@ class ScopeWalk {
    * next round, what that set wrote. Uses that are still open pass on to the loop around.
    */
   private closeLoop(loop: Loop): void {
-    for (const name of loop.assigned) {
+    // Only the names in the loop's scope or set outside it can read differently next round, so
+    // the work does not grow with the names inner loops set in their own scopes.
+    const names: string[] = []
+    for (const [name, v] of loop.frame.vars) if (v) names.push(name)
+    for (const name of loop.outside.keys()) if (!loop.frame.vars.get(name)) names.push(name)
+    for (const name of names) {
       const holder = this.holder(name)
       const now = holder?.vars.get(name)
       if (!holder || !now) continue
@@ -543,9 +577,11 @@ class ScopeWalk {
         parent.sets.set(name, sets)
       }
     }
-    if (loop.assigned.size > parent.assigned.size)
-      [loop.assigned, parent.assigned] = [parent.assigned, loop.assigned]
-    for (const name of loop.assigned) parent.assigned.add(name)
+    if (loop.outside.size > parent.outside.size)
+      [loop.outside, parent.outside] = [parent.outside, loop.outside]
+    for (const [name, depth] of loop.outside)
+      if (depth < parent.frame.depth)
+        parent.outside.set(name, Math.min(depth, parent.outside.get(name) ?? Infinity))
   }
 
   /**
@@ -610,7 +646,7 @@ class ScopeWalk {
 
   private node(node: ast.Node, probe: boolean): void {
     const offset = this.offset as number
-    if (node.type === "Text" || node.type === "Comment") return
+    if (node.type === "Text" || node.type === "Comment" || this.deferred.has(node)) return
     if (node.type === "Print") {
       if (probe) this.capture()
       this.resolve(node)
@@ -660,7 +696,7 @@ class ScopeWalk {
             macros: this.macros,
             uses: new Map(),
             sets: new Map(),
-            assigned: new Set(),
+            outside: new Map(),
           }
           this.loops.push(record)
           this.body(node.body, inBody)
@@ -728,12 +764,9 @@ class ScopeWalk {
         const imp = this.importOf.get(node)
         if (!node.alias || !imp) return
         const frame = this.frames[this.frames.length - 1]
-        // Imported in a loop or a macro: put into the scope it runs in, from here on.
+        // Imported in a loop, a macro or an embed: put into the scope it runs in, from here on.
         if (this.nestedImports.has(node)) {
           this.introduce(frame, this.aliasOf(imp))
-          // A use before it in a loop body reads it on the next round.
-          const loop = this.loops[this.loops.length - 1]
-          if (loop && loop.macros === this.macros) loop.assigned.add(node.alias.name)
         } else {
           // Known everywhere, but from here on it is the import again, whatever was set before.
           const binding = this.resolution.bindings.get(node.alias.range.start)
