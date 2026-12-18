@@ -53,7 +53,9 @@ describe("what a node is inside", () => {
   test("at the start of a for loop's else, the loop variable is gone", () => {
     const text = "{% for x in xs %}{{ x }}{% else %}{% endfor %}"
     const analysis = analyze(text)
-    expect(scopeAt(analysis.ast, analysis.model, text.indexOf("{% else")).variables).toEqual([])
+    expect(
+      scopeAt(analysis.ast, analysis.model, text.indexOf("{% else")).variables.map((v) => v.name),
+    ).toEqual(["_context"])
   })
 
   test("the parents of a node are only the statements around it", () => {

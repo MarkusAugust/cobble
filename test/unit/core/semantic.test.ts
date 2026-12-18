@@ -41,11 +41,8 @@ describe("semantic tokens", () => {
       "p@26:parameter[declaration]",
       "q@29:parameter[declaration]",
       "p@31:parameter",
-      "a@35:variable",
       "p@43:parameter",
       "q@50:parameter",
-      "a@57:variable",
-      "_context@64:variable[readonly]",
       "a@82:variable[declaration]",
       "p@86:parameter",
       "a@93:variable",
@@ -62,6 +59,7 @@ describe("semantic tokens", () => {
       "a@239:variable",
       "c@250:variable[declaration]",
       "c@261:variable",
+      "c@317:variable",
     ])
   })
 
@@ -126,7 +124,6 @@ describe("semantic tokens", () => {
       ),
     ).toEqual([
       "x@7:variable[declaration]",
-      "x@12:variable",
       "x@19:variable",
       "x@29:variable",
       "y@47:variable[declaration]",
@@ -147,11 +144,12 @@ describe("semantic tokens", () => {
     ])
   })
 
-  test("a macro parameter named _context is still the caller's context", () => {
+  test("a macro parameter named _context is a parameter like any other", () => {
+    // Pebble passes the context to a macro only through a parameter of that name.
     expect(describeTokens("{% macro m(_context) %}{{ _context }}{% endmacro %}")).toEqual([
       "m@9:macro[declaration]",
       "_context@11:parameter[declaration]",
-      "_context@26:variable[readonly]",
+      "_context@26:parameter",
     ])
   })
 
@@ -166,6 +164,7 @@ describe("semantic tokens", () => {
       "a@22:parameter",
       "b@33:variable[declaration]",
       "a@37:parameter",
+      "b@76:variable",
       "m@104:macro",
       "m@120:variable[declaration]",
       "m@131:variable",
@@ -240,26 +239,30 @@ describe("variables are resolved as scopeAt resolves them", () => {
     )
   })
 
-  test("references to a variable are the uses that scopeAt resolves to its definition", () => {
+  test("references to a variable are the uses that scopeAt resolves to the same variable", () => {
+    // A variable is known by the first place it is introduced or set, which every walk that
+    // gets that far sees first.
+    const identity = (analysis: Analysis, offset: number, name: string) =>
+      scopeAt(analysis.ast, analysis.model, offset).variables.find((x) => x.name === name)?.binding
+        ?.sites[0]?.start
     fc.assert(
       fc.property(someTemplate, (text) => {
         const analysis = analyze(text)
         for (const e of variables(analysis)) {
           const symbol = symbolAt(analysis, e.range.start)
           if (symbol?.kind !== "variable") continue
-          const expected = [
-            symbol.definition,
-            ...variables(analysis, true)
-              .filter(
-                (u) =>
-                  u.name === symbol.name &&
-                  scopeAt(analysis.ast, analysis.model, u.range.start).variables.find(
-                    (x) => x.name === u.name,
-                  )?.range?.start === symbol.definition.start,
-              )
-              .map((u) => u.range),
-          ].sort((a, b) => a.start - b.start)
-          expect(localReferences(analysis, symbol)).toEqual(expected)
+          const variable = identity(analysis, e.range.start, e.name)
+          const uses = variables(analysis, true)
+            .filter((u) => u.name === symbol.name)
+            .filter((u) => identity(analysis, u.range.start, u.name) === variable)
+            .map((u) => u.range)
+            .sort((a, b) => a.start - b.start)
+          const found = localReferences(analysis, symbol)
+          expect(found).toContainEqual(symbol.definition)
+          expect(found.filter((r) => uses.some((u) => u.start === r.start))).toEqual(uses)
+          // The rest are the places the variable is introduced or set.
+          for (const r of found.filter((r) => !uses.some((u) => u.start === r.start)))
+            expect(text.slice(r.start, r.end)).toBe(symbol.name)
         }
       }),
     )
@@ -292,8 +295,10 @@ describe("scope details", () => {
     const analysis = analyze("{% set a = 1 %}{% set a = a %}")
     const symbol = symbolAt(analysis, 7)
     if (!symbol) throw new Error("no symbol")
+    // Both sets are one variable: the second one changes the first.
     expect(localReferences(analysis, symbol)).toEqual([
       { start: 7, end: 8 },
+      { start: 22, end: 23 },
       { start: 26, end: 27 },
     ])
   })
@@ -306,8 +311,16 @@ describe("scope details", () => {
 
   test("loop is introduced by the for tag's name", () => {
     const analysis = analyze("{% for x in xs %}{{ loop.index }}{% endfor %}")
-    expect(scopeAt(analysis.ast, analysis.model, 21).variables).toEqual([
-      { name: "x", kind: "loop-variable", range: { start: 7, end: 8 } },
+    expect(
+      scopeAt(analysis.ast, analysis.model, 21).variables.map(({ name, kind, range, detail }) => ({
+        name,
+        kind,
+        range,
+        detail,
+      })),
+    ).toEqual([
+      { name: "_context", kind: "context", range: undefined, detail: "the template's context" },
+      { name: "x", kind: "loop-variable", range: { start: 7, end: 8 }, detail: undefined },
       {
         name: "loop",
         kind: "loop",

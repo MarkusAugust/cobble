@@ -55,7 +55,8 @@ export function typeOfVariable(
   if (depth > 5) return undefined
   const scope = scopeAt(analysis.ast, analysis.model, offset)
   const v = scope.variables.find((x) => x.name === name)
-  if (!v) return provider.externalVariable(name)
+  // The controller's variables are the template's, which a macro does not see.
+  if (!v) return scope.inMacro ? undefined : provider.externalVariable(name)
   if (v.kind === "loop-variable") {
     const forNode = [...scope.enclosing]
       .reverse()
