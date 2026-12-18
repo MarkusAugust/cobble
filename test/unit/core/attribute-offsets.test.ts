@@ -121,4 +121,54 @@ describe("attribute offsets point at the attribute's key", () => {
     expect(at(kotlinModel, kotlin, "index.peb")).toEqual({ me: '"me"' })
     expect(at(kotlinModel, kotlin, "help.peb")).toEqual({ topic: '"topic"' })
   })
+  test("Java: keys after comments, in Map.<K, V>of, Map.ofEntries and addAllAttributes", () => {
+    const text = [
+      "package a;",
+      "@Controller",
+      "class C {",
+      '  @GetMapping("/a") String a(Model model) {',
+      '    model.addAttribute(// the user\n        "user", new User());',
+      '    model.addAllAttributes(Map.of(/* x */ "x", 1, "t", "a, b"));',
+      '    Map<String, Object> m = Map.<String, Object>of("y", 2);',
+      "    model.mergeAttributes(m);",
+      '    model.addAllAttributes(Map.ofEntries(Map.entry(/* z */ "z", 3)));',
+      '    return "a";',
+      "  }",
+      '  @GetMapping("/b") String b(@ModelAttribute(name = "signup") Form form) { return "b"; }',
+      "}",
+    ].join("\n")
+    const model = new JavaModel([parseJava(text, "/C.java")])
+    expect(at(model, text, "a")).toEqual({
+      user: '"user"',
+      x: '"x"',
+      t: '"t"',
+      y: '"y"',
+      z: '"z"',
+    })
+    const [signup] = model.attributesForView("b")
+    expect(signup.name).toBe("signup")
+    expect(text.slice(signup.offset - 1, signup.offset + 6)).toBe(" form) ")
+  })
+
+  test("Kotlin: keys after comments, in addAllAttributes and Ktor's named arguments", () => {
+    const text = [
+      "package a",
+      "@Controller",
+      "class K {",
+      '  @GetMapping("/a") fun a(model: Model): String {',
+      '    model.addAllAttributes(mapOf(/* x */ "x" to 1, // y',
+      '      "y" to "a, b"))',
+      '    val m = mapOf<String, List<Int>>("z" to listOf())',
+      "    model.mergeAttributes(m)",
+      '    return "ka"',
+      "  }",
+      "}",
+      "fun Application.routes() {",
+      '  routing { get("/") { call.respond(PebbleContent(model = mapOf("me" to 1), template = "i.peb")) } }',
+      "}",
+    ].join("\n")
+    const model = new JavaModel([parseKotlin(text, "/K.kt")])
+    expect(at(model, text, "ka")).toEqual({ x: '"x"', y: '"y"', z: '"z"' })
+    expect(at(model, text, "i.peb")).toEqual({ me: '"me"' })
+  })
 })

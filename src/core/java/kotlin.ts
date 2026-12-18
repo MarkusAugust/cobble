@@ -1,12 +1,13 @@
 import { type KotlinToken, tokenizeKotlin } from "./kotlin-tokens"
-import type {
-  JavaAnnotation,
-  JavaClass,
-  JavaField,
-  JavaFile,
-  JavaMethod,
-  JavaParam,
-  JavaType,
+import {
+  isValueAlias,
+  type JavaAnnotation,
+  type JavaClass,
+  type JavaField,
+  type JavaFile,
+  type JavaMethod,
+  type JavaParam,
+  type JavaType,
 } from "./parser"
 import { matchBrackets } from "./tokens"
 
@@ -302,15 +303,15 @@ class KotlinParser {
     if (this.isPunct("(") && !(this.peek() as KotlinToken).nl) {
       const open = this.i
       const close = this.match[open]
-      value = this.annotationValue(open + 1, Math.min(close, this.limit))
+      value = this.annotationValue(name, open + 1, Math.min(close, this.limit))
       this.i = this.after(open)
       end = this.tokens[Math.min(close, this.tokens.length - 1)].end
     }
     return { name, value, raw: this.text.slice(from.start, end) }
   }
 
-  /** The first string argument, or the string given to `value =` (also inside `[…]`). */
-  private annotationValue(from: number, to: number): string | undefined {
+  /** The first string argument, or the one given to `value =` or an alias (also inside `[…]`). */
+  private annotationValue(annotation: string, from: number, to: number): string | undefined {
     const stringAt = (k: number): string | undefined => {
       let t = this.tokens[k]
       if (t?.kind === "punct" && t.value === "[") t = this.tokens[++k]
@@ -325,8 +326,7 @@ class KotlinParser {
         continue
       }
       const next = this.tokens[k + 1]
-      // Spring's `path` is an alias for `value`.
-      const named = t.kind === "ident" && (t.value === "value" || t.value === "path")
+      const named = t.kind === "ident" && isValueAlias(annotation, t.value)
       if (named && next?.kind === "punct" && next.value === "=") return stringAt(k + 2)
     }
     return undefined

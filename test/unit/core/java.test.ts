@@ -641,3 +641,110 @@ class E {
     expect(model.elementType(sequence)).toBeUndefined()
   })
 })
+
+describe("attributes passed in forms the model used to miss", () => {
+  const modelOf = (body: string, params = "Model model") =>
+    new JavaModel([
+      parseJava(
+        `package a;\n@Controller\nclass C {\n  @GetMapping("/v")\n  String v(${params}) {\n${body}\n    return "v";\n  }\n}`,
+        "/C.java",
+      ),
+    ])
+  const typed = (model: JavaModel, view = "v") =>
+    model.attributesForView(view).map((a) => `${a.name}:${a.type.raw}`)
+
+  test("@ModelAttribute(name = …) names the attribute, as Spring's alias of value", () => {
+    const model = new JavaModel([
+      parseJava(
+        'package a;\n@Controller\nclass C {\n  @ModelAttribute(name = "regions")\n  List<Region> all() { return List.of(); }\n  @GetMapping(name = "signupPage", value = "/s")\n  String s(@ModelAttribute(binding = false, name = "signup") Form form) { return "s"; }\n}',
+        "/C.java",
+      ),
+    ])
+    expect(typed(model, "s")).toEqual(["regions:List<Region>", "signup:Form"])
+    // `name` on a mapping is the mapping's name, not its path.
+    const s = parseJava(
+      '@Controller\nclass C {\n  @GetMapping(name = "page") String s() { return "s"; }\n}',
+      "/C.java",
+    ).classes[0].methods[0]
+    expect(s.annotations[0].value).toBeUndefined()
+  })
+
+  test("a map factory with explicit type arguments gives its keys", () => {
+    const model = new JavaModel([
+      parseJava(
+        'package a;\n@Controller\nclass C {\n  @GetMapping("/a") ModelAndView a() { return new ModelAndView("a", Map.<String, Object>of("n", 1, "s", "x")); }\n  @GetMapping("/b") ModelAndView b() { return new ModelAndView("b", Map.<String, List<Item>>of("items", List.of())); }\n  void c(Context ctx) { ctx.render("c", Map.ofEntries(Map.entry("n", 1), entry("s", "x"))); }\n}',
+        "/C.java",
+      ),
+    ])
+    expect(typed(model, "a")).toEqual(["n:Integer", "s:String"])
+    expect(typed(model, "b")).toEqual(["items:List<Object>"])
+    expect(typed(model, "c")).toEqual(["n:Integer", "s:String"])
+  })
+
+  test("a comment before a key keeps the attribute", () => {
+    expect(
+      typed(
+        modelOf(
+          '    model.addAttribute(// the user\n        "user", new User());\n    model.addAttribute(/* n */ "n" /* after */, 1);',
+        ),
+      ),
+    ).toEqual(["user:User", "n:Integer"])
+    const model = new JavaModel([
+      parseJava(
+        'package a;\n@Controller\nclass C {\n  @GetMapping("/a") ModelAndView a() { return new ModelAndView("a", Map.of(/* id */ "id", 1, // s\n "s", "x")); }\n  @GetMapping("/b") ModelAndView b() { return new ModelAndView(/* view */ "b", /* name */ "order", new Order()); }\n}',
+        "/C.java",
+      ),
+    ])
+    expect(typed(model, "a")).toEqual(["id:Integer", "s:String"])
+    expect(typed(model, "b")).toEqual(["order:Order"])
+  })
+
+  test("commas and brackets in strings, comments and lambdas don't shift the keys", () => {
+    expect(
+      typed(
+        modelOf(
+          '    model.addAllAttributes(Map.of("title", "Hello, (world", "n", 1));\n    model.addAllAttributes(Map.of("odd", items.stream().filter(i -> i > 0).toList(), /* , */ "m", 2));',
+        ),
+      ),
+    ).toEqual(["title:String", "n:Integer", "odd:Object", "m:Integer"])
+  })
+
+  test("addAllAttributes and mergeAttributes give the keys of the map they are given", () => {
+    expect(typed(modelOf('    model.addAllAttributes(Map.of("a", 1, "b", "x"));'))).toEqual([
+      "a:Integer",
+      "b:String",
+    ])
+    expect(
+      typed(
+        modelOf(
+          '    Map<String, Object> extra = Map.of("c", 1);\n    model.mergeAttributes(extra);',
+          "ModelMap model",
+        ),
+      ),
+    ).toEqual(["c:Integer"])
+    expect(
+      typed(
+        new JavaModel([
+          parseJava(
+            'package a;\n@Controller\nclass C {\n  @GetMapping("/m") ModelAndView m() {\n    ModelAndView mav = new ModelAndView("m");\n    mav.addAllObjects(Map.of("d", 2L));\n    return mav;\n  }\n}',
+            "/C.java",
+          ),
+        ]),
+        "m",
+      ),
+    ).toEqual(["d:Long"])
+    // A collection gets generated names, which the model doesn't guess.
+    expect(typed(modelOf("    model.addAllAttributes(List.of(user, order));"))).toEqual([])
+  })
+
+  test("Collections.singletonMap and Guava's ImmutableMap.of give their keys", () => {
+    const model = new JavaModel([
+      parseJava(
+        'package a;\n@Controller\nclass C {\n  @GetMapping("/a") ModelAndView a() { return new ModelAndView("a", Collections.singletonMap("n", 1)); }\n  @GetMapping("/b") ModelAndView b() { return new ModelAndView("b", ImmutableMap.of("s", "x", "t", 2)); }\n}',
+        "/C.java",
+      ),
+    ])
+    expect(typed(model, "a")).toEqual(["n:Integer"])
+    expect(typed(model, "b")).toEqual(["s:String", "t:Integer"])
+  })
+})

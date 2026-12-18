@@ -60,6 +60,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first `//`.
 - Spring's `path` attribute, as in `@RequestMapping(path = {"/a", "/b"})`, counts as the mapping's
   value.
+- Templates get model attributes from more of the ways Java and Kotlin code passes them:
+  - `@ModelAttribute(name = "signup")` names the attribute `signup`, as Spring reads it, instead
+    of naming it after the type;
+  - `model.addAllAttributes(Map.of("a", 1))`, `mergeAttributes(…)` and `addAllObjects(…)` give
+    the map's keys, also when the map is a local variable;
+  - `Map.<String, Object>of(…)`, `Map.ofEntries(Map.entry("a", 1))`, `Collections.singletonMap`,
+    Guava's `ImmutableMap.of` and `mapOf<String, List<Item>>(…)` give their keys;
+  - a comment before a key, as in `Map.of(/* id */ "id", id)`, no longer hides the attribute, and
+    a comma in a string, as in `Map.of("title", "Hi, you", "n", 1)`, or a lambda's `->` no longer
+    shifts or hides the keys after it;
+  - Ktor's named arguments, as in `PebbleContent(template = "index.peb", model = mapOf(…))`, are
+    read;
+  - thousands of attributes in one method no longer slow the language server down more than in
+    proportion.
 - Kotlin's `MutableList`, `MutableSet`, `MutableCollection` and `MutableIterable` give the element
   type in a `for` loop, like `List` does.
 - Java sources are read with a small tokenizer instead of regular expressions, so controllers,

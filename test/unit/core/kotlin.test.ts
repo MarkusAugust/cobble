@@ -549,3 +549,44 @@ describe("kotlin tokenizer", () => {
     expect(tokenizeKotlin(text).at(-1)?.value).toBe("after")
   })
 })
+
+describe("kotlin attributes passed in forms the model used to miss", () => {
+  const modelOf = (text: string) => new JavaModel([parseKotlin(`package a\n${text}`, "/K.kt")])
+  const typed = (model: JavaModel, view: string) =>
+    model.attributesForView(view).map((a) => `${a.name}:${a.type.raw}`)
+
+  test("@ModelAttribute(name = …) names the attribute, as Spring's alias of value", () => {
+    const model = modelOf(
+      '@Controller\nclass K {\n  @ModelAttribute(name = "regions")\n  fun all(): List<Region> = listOf()\n  @GetMapping(name = "page", value = ["/s"])\n  fun s(@ModelAttribute(binding = false, name = "signup") form: Form) = "s"\n}',
+    )
+    expect(typed(model, "s")).toEqual(["regions:List<Region>", "signup:Form"])
+    const s = parseKotlin('class K {\n  @GetMapping(name = "page") fun s() = "s"\n}', "/K.kt")
+      .classes[0].methods[0]
+    expect(s.annotations[0].value).toBeUndefined()
+  })
+
+  test("a map factory with nested type arguments, comments or commas in strings", () => {
+    const model = modelOf(
+      '@Controller\nclass K {\n  @GetMapping("/a") fun a() = ModelAndView("a", mapOf<String, List<Item>>("items" to listOf()))\n  @GetMapping("/b") fun b() = ModelAndView("b", mapOf(/* x */ "t" to "a, (b", // n\n    "n" to 1))\n  @GetMapping("/c") fun c(model: Model): String {\n    model.addAttribute(// note\n      "user", User())\n    return "c"\n  }\n}\nclass User',
+    )
+    expect(typed(model, "a")).toEqual(["items:List<Object>"])
+    expect(typed(model, "b")).toEqual(["t:String", "n:Integer"])
+    expect(typed(model, "c")).toEqual(["user:User"])
+  })
+
+  test("addAllAttributes and mergeAttributes give the keys of the map they are given", () => {
+    const model = modelOf(
+      '@Controller\nclass K {\n  @GetMapping("/a") fun a(model: Model): String {\n    model.addAllAttributes(mapOf("a" to 1, "b" to "x"))\n    val extra = mapOf("c" to 2)\n    model.mergeAttributes(extra)\n    return "a"\n  }\n}',
+    )
+    expect(typed(model, "a")).toEqual(["a:Integer", "b:String", "c:Integer"])
+  })
+
+  test("Ktor's named template and model arguments", () => {
+    const model = modelOf(
+      'fun Application.routes() {\n  routing {\n    get("/") { call.respond(PebbleContent(template = "index.peb", model = mapOf("me" to 1))) }\n    get("/h") { call.respond(PebbleContent(model = mapOf("topic" to "x"), template = "help.peb")) }\n    get("/r") { call.respondTemplate("r.peb", model = mapOf("n" to 1)) }\n  }\n}',
+    )
+    expect(typed(model, "index.peb")).toEqual(["me:Integer"])
+    expect(typed(model, "help.peb")).toEqual(["topic:String"])
+    expect(typed(model, "r.peb")).toEqual(["n:Integer"])
+  })
+})
