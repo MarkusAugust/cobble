@@ -322,13 +322,13 @@ describe("scope details", () => {
       })),
     ).toEqual([
       { name: "_context", kind: "context", range: undefined, detail: "the template's context" },
-      { name: "x", kind: "loop-variable", range: { start: 7, end: 8 }, detail: undefined },
       {
         name: "loop",
         kind: "loop",
         range: { start: 3, end: 6 },
         detail: "loop.index, loop.length, loop.first, loop.last, loop.revindex",
       },
+      { name: "x", kind: "loop-variable", range: { start: 7, end: 8 }, detail: undefined },
     ])
   })
 })

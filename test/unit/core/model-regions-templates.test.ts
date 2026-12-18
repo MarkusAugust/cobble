@@ -36,7 +36,7 @@ describe("model", () => {
       "{% set a = 1 %}{% for i in x %}{% set b = 2 %}{{ HERE }}{% else %}{{ ELSE }}{% endfor %}{% set c = 3 %}"
     const a = analyze(text)
     const here = scopeAt(a.ast, a.model, text.indexOf("HERE"))
-    expect(here.variables.map((v) => v.name)).toEqual(["_context", "a", "i", "loop", "b"])
+    expect(here.variables.map((v) => v.name)).toEqual(["_context", "a", "loop", "i", "b"])
     expect(here.inFor).toBe(true)
     const inElse = scopeAt(a.ast, a.model, text.indexOf("ELSE"))
     expect(inElse.variables.map((v) => v.name)).toEqual(["_context", "a"])

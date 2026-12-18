@@ -707,3 +707,278 @@ describe("what Pebble itself would read", () => {
     )
   })
 })
+
+/** Inputs from the second round of mutation testing, each pinned to what Pebble does. */
+const PINNED_AGAIN: [string, string, string, string[]][] = [
+  [
+    "two sets of a name new in the loop do not outlive it",
+    "{% for x in xs %}{% set b = 1 %}{% set b = 2 %}{% endfor %}{{ b }}",
+    "b",
+    [
+      "def - refs 0,1 variable[declaration]",
+      "def - refs 0,1 variable[declaration]",
+      "def - refs - none",
+    ],
+  ],
+  [
+    "in a child template, an import after a set of its name wins after it",
+    '{% extends "b" %}{% set forms = 1 %}{% import "f" as forms %}{% block c %}{{ forms }}{% endblock %}',
+    "forms",
+    [
+      "def - refs 0,1,2 variable[declaration]",
+      "def - refs - variable[declaration,readonly]",
+      "def 1 refs 0,1,2 variable[readonly]",
+    ],
+  ],
+  [
+    "a loop variable named loop hides the loop's metadata",
+    "{% for loop in xs %}{{ loop }}{% endfor %}",
+    "loop",
+    ["def - refs 0,1 variable[declaration]", "def 0 refs 0,1 variable"],
+  ],
+  [
+    "imports of one alias in nested loops are one variable with what reads them",
+    '{% for k in ks %}{% import "f" as a %}{% for i in is %}{{ a }}{% import "g" as a %}{% import "g" as a %}{% endfor %}{% import "h" as a %}{% endfor %}',
+    "a",
+    [
+      "def - refs - variable[declaration,readonly]",
+      "def 0 refs 0,1,2,3,4 variable[readonly]",
+      "def - refs - variable[declaration,readonly]",
+      "def - refs - variable[declaration,readonly]",
+      "def - refs - variable[declaration,readonly]",
+    ],
+  ],
+  [
+    "a template alias, imports of it in a loop and a set after are one variable",
+    '{% import "f" as a %}{% for i in xs %}{{ a }}{% import "g" as a %}{% import "h" as a %}{% endfor %}{% set a = 1 %}',
+    "a",
+    [
+      "def - refs - variable[declaration,readonly]",
+      "def 0 refs 0,1,2,3,4 variable[readonly]",
+      "def - refs - variable[declaration,readonly]",
+      "def - refs - variable[declaration,readonly]",
+      "def - refs 0,1,2,3,4 variable[declaration]",
+    ],
+  ],
+  [
+    "a loop variable set in its body is apart from the outer loop's set",
+    "{% for i in xs %}{% set x = 0 %}{% for x in ys %}{% set x = 1 %}{% endfor %}{% endfor %}",
+    "x",
+    [
+      "def - refs 0 variable[declaration]",
+      "def - refs 1,2 variable[declaration]",
+      "def - refs 1,2 variable[declaration]",
+    ],
+  ],
+  [
+    "a macro defined in a loop takes no part in its rounds",
+    "{% for i in xs %}{% macro m() %}{{ y }}{% endmacro %}{% set y = 1 %}{% endfor %}",
+    "y",
+    ["def - refs - none", "def - refs 1 variable[declaration]"],
+  ],
+  [
+    "an inner loop variable hides an outer set of its name",
+    "{% for x in xs %}{% set b = 1 %}{% for a in as %}{% for b in bs %}{{ b }}{{ c }}{% endfor %}{% endfor %}{% endfor %}",
+    "b",
+    [
+      "def - refs 0 variable[declaration]",
+      "def - refs 1,2 variable[declaration]",
+      "def 1 refs 1,2 variable",
+    ],
+  ],
+  [
+    "an alias imported again in a loop is one variable",
+    '{% import "f" as a %}{% for i in xs %}{{ a }}{% import "g" as a %}{% endfor %}',
+    "a",
+    [
+      "def - refs - variable[declaration,readonly]",
+      "def 0 refs 0,1,2 variable[readonly]",
+      "def - refs - variable[declaration,readonly]",
+    ],
+  ],
+  [
+    "a loop in a macro defined in a loop takes no part in the outer rounds",
+    "{% for i in xs %}{% macro m() %}{% for j in ys %}{{ y }}{% endfor %}{% endmacro %}{% set y = 1 %}{% endfor %}",
+    "y",
+    ["def - refs - none", "def - refs 1 variable[declaration]"],
+  ],
+  [
+    "a set in an inner loop finds the outer loop's variable on the next round",
+    "{% for a in as %}{% set u = 0 %}{% for b in bs %}{% set t = 1 %}{% endfor %}{% set t = 2 %}{% endfor %}",
+    "t",
+    ["def - refs 0,1 variable[declaration]", "def - refs 0,1 variable[declaration]"],
+  ],
+  [
+    "a use in an inner loop reads the outer loop's later set on the next round",
+    "{% for a in as %}{% for b in bs %}{{ t }}{% endfor %}{% set t = 1 %}{% endfor %}",
+    "t",
+    ["def 1 refs 0,1 variable", "def - refs 0,1 variable[declaration]"],
+  ],
+  [
+    "an import after a set of its name wins after it",
+    '{% set forms = 1 %}{% import "f" as forms %}{{ forms }}',
+    "forms",
+    [
+      "def - refs 0,1,2 variable[declaration]",
+      "def - refs - variable[declaration,readonly]",
+      "def 1 refs 0,1,2 variable[readonly]",
+    ],
+  ],
+  [
+    "in a macro's loop, a use before a set reads it on the next round",
+    "{% macro m() %}{% for x in xs %}{{ b }}{% set b = 1 %}{% endfor %}{% endmacro %}",
+    "b",
+    ["def 1 refs 0,1 variable", "def - refs 0,1 variable[declaration]"],
+  ],
+  [
+    "in a macro's loop, a set in an inner loop reaches a use on the next round",
+    "{% macro m() %}{% for a in as %}{% set z = 1 %}{{ b }}{% for c in cs %}{% set b = 1 %}{% endfor %}{% endfor %}{% endmacro %}",
+    "b",
+    ["def 1 refs 0,1 variable", "def - refs 0,1 variable[declaration]"],
+  ],
+  [
+    "an import in a loop is not known after the loop",
+    '{% for x in xs %}{% import "f" as forms %}{% endfor %}{{ forms.input() }}',
+    "forms",
+    ["def - refs - variable[declaration,readonly]", "def - refs - none"],
+  ],
+  [
+    "an import in a macro is not known outside it",
+    '{% macro m() %}{% import "f" as a %}{% endmacro %}{{ a.b() }}',
+    "a",
+    ["def - refs - variable[declaration,readonly]", "def - refs - none"],
+  ],
+  [
+    "a child template's top-level embed is read on its own",
+    '{% extends "b" %}{% embed "e" %}{% set y = 1 %}{% block c %}{{ y }}{% endblock %}{% endembed %}',
+    "y",
+    ["def - refs 0,1 variable[declaration]", "def 0 refs 0,1 variable"],
+  ],
+  [
+    "a block in a child template's macro belongs to the macro",
+    '{% extends "b" %}{% macro m(a) %}{% block c %}{{ a }}{% endblock %}{% endmacro %}',
+    "a",
+    ["def - refs 0,1 parameter[declaration]", "def 0 refs 0,1 parameter"],
+  ],
+  [
+    "a nested block in a child's deferred block runs with it",
+    '{% extends "b" %}{% for x in xs %}{% block o %}{% set y = 1 %}{% block i %}{{ y }}{% endblock %}{% endblock %}{% endfor %}',
+    "y",
+    ["def - refs 0,1 variable[declaration]", "def 0 refs 0,1 variable"],
+  ],
+  [
+    "a block in a macro in a child's top-level loop belongs to the macro",
+    '{% extends "b" %}{% for x in xs %}{% macro m(a) %}{% block c %}{{ a }}{% endblock %}{% endmacro %}{% endfor %}',
+    "a",
+    ["def - refs 0,1 parameter[declaration]", "def 0 refs 0,1 parameter"],
+  ],
+  [
+    "a block in an embed in a child's top-level loop belongs to the embed",
+    '{% extends "b" %}{% for x in xs %}{% embed "e" %}{% set y = 1 %}{% block c %}{{ y }}{% endblock %}{% endembed %}{% endfor %}',
+    "y",
+    ["def - refs 0,1 variable[declaration]", "def 0 refs 0,1 variable"],
+  ],
+  [
+    "a child's block in a top-level loop does not see the loop variable",
+    '{% extends "b" %}{% for x in xs %}{% block c %}{{ x }}{% endblock %}{% endfor %}',
+    "x",
+    ["def - refs 0 variable[declaration]", "def - refs - none"],
+  ],
+  [
+    "each deferred block of a child runs on its own",
+    '{% extends "b" %}{% for x in xs %}{% block c %}{% set y = 1 %}{% endblock %}{% endfor %}{% block d %}{{ y }}{% endblock %}',
+    "y",
+    ["def - refs 0 variable[declaration]", "def - refs - none"],
+  ],
+  [
+    "a set inside a macro hides the template's alias of that name",
+    '{% import "f" as a %}{% macro m() %}{% set a = x %}{{ a.b() }}{% endmacro %}',
+    "a",
+    [
+      "def - refs - variable[declaration,readonly]",
+      "def - refs 1,2 variable[declaration]",
+      "def 1 refs 1,2 variable",
+    ],
+  ],
+  [
+    "a from-import alias's references are only its calls",
+    '{% from "f" import input as field %}{{ field() }}{{ other() }}',
+    "field",
+    ["def - refs 0,1 macro[declaration]", "def - refs - macro"],
+  ],
+]
+
+describe("cases from the second round of mutation testing", () => {
+  for (const [title, text, name, expected] of PINNED_AGAIN)
+    test(title, () => expect(occurrences(text, name)).toEqual(expected))
+
+  const scope = (text: string, offset: number) => {
+    const analysis = analyze(text)
+    const s = scopeAt(analysis.ast, analysis.model, offset)
+    return [s.variables.map((v) => v.name).join(","), s.enclosing.map((n) => n.type).join(",")]
+  }
+
+  test("the scope at the edges of a child template's top-level statements", () => {
+    const text = '{% extends "b" %}{% block c %}{% endblock %}'
+    expect(scope(text, text.indexOf("{% block"))).toEqual(["_context", ""])
+    expect(scope('{% extends "b" %} {% block c %}{% endblock %}', 17)).toEqual(["_context", ""])
+    const deferred =
+      '{% extends "b" %}{% for x in xs %}{% block c %}{{ y }}{% endblock %}{% endfor %}'
+    expect(scope(deferred, deferred.indexOf("{{ y") + 3)).toEqual(["_context", "Block"])
+  })
+
+  test("an alias is not visible before its import in a macro", () => {
+    const text = '{% macro m(x) %}{% import "f" as a %}{% endmacro %}'
+    expect(scope(text, text.indexOf("{% import"))).toEqual(["x", "Macro"])
+    expect(scope(text, text.indexOf('"f"'))).toEqual(["x", "Macro,Import"])
+  })
+
+  test("a call through a name a macro set itself is no macro call", () => {
+    const text = '{% import "f" as a %}{% macro m() %}{% set a = x %}{{ a.b() }}{% endmacro %}'
+    const analysis = analyze(text)
+    const b = text.indexOf("b()")
+    expect(definition(analysis, b)).toBeNull()
+    expect(symbolAt(analysis, b)).toBeNull()
+    expect(tokenAt(text, b)).toBe("none")
+  })
+
+  test("calls through an import in a loop or a macro are not known outside it", () => {
+    const loop = '{% for x in xs %}{% import "f" as forms %}{% endfor %}{{ forms.input() }}'
+    expect(tokenAt(loop, loop.indexOf("input"))).toBe("none")
+    const macro = '{% macro m() %}{% import "f" as a %}{% endmacro %}{{ a.b() }}'
+    expect(tokenAt(macro, macro.indexOf("b()"))).toBe("none")
+  })
+
+  test("a variable found at an offset has every set the loops tie to it", () => {
+    const text =
+      "{% for a in as %}{% for b in bs %}{% set c = 1 %}{{ c }}{% endfor %}{% set c = 2 %}{% set c = 3 %}{% endfor %}"
+    const analysis = analyze(text)
+    const c = scopeAt(analysis.ast, analysis.model, text.indexOf("{{ c") + 3).variables.find(
+      (v) => v.name === "c",
+    )
+    const sets = starts(text, "c").filter((p) => text.slice(p - 7, p) === "{% set ")
+    expect(c?.binding?.sites.map((r) => r.start).sort((x, y) => x - y)).toEqual(sets)
+    // And when the variable at the offset is the one merged into the other.
+    const merged =
+      "{% for a in as %}{% for b in bs %}{% set c = 1 %}{% set c = 2 %}{% endfor %}{% set c = 0 %}here{% endfor %}"
+    const m = analyze(merged)
+    const sites = scopeAt(m.ast, m.model, merged.indexOf("here"))
+      .variables.find((v) => v.name === "c")
+      ?.binding?.sites.map((r) => r.start)
+      .sort((x, y) => x - y)
+    expect(sites).toEqual(starts(merged, "c").filter((p) => merged.slice(p - 7, p) === "{% set "))
+    // A set after the loops have tied them is one variable with them too.
+    expect(occurrences(text, "c")).toEqual([
+      "def - refs 0,1,2,3 variable[declaration]",
+      "def 0 refs 0,1,2,3 variable",
+      "def - refs 0,1,2,3 variable[declaration]",
+      "def - refs 0,1,2,3 variable[declaration]",
+    ])
+  })
+
+  test("hover on _context names what it is", () => {
+    expect(hover(analyze("{{ _context }}"), 3, spec)?.markdown).toBe(
+      "`_context`\n\nBuilt-in variable\n\nthe template's context",
+    )
+  })
+})
