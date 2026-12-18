@@ -28,6 +28,14 @@ describe("completion context", () => {
     expect(ctx('<div data-text="$§">').kind).toBe("outside")
   })
 
+  test("after a valid string that contains the close delimiter", () => {
+    expect(ctx('{{ "}}" | § }}')).toMatchObject({ kind: "filterName" })
+    expect(ctx('{% set x = "%}" | §%}')).toMatchObject({ kind: "filterName" })
+    expect(ctx('{{ "}}" ~ user.§ }}')).toMatchObject({ kind: "member", base: ["user"] })
+    expect(ctx('{{ "}}" is § }}')).toMatchObject({ kind: "testName" })
+    expect(ctx('{{ "}}" ~ § }}')).toMatchObject({ kind: "expression" })
+  })
+
   test("tag names", () => {
     expect(ctx("{% §")).toMatchObject({ kind: "tagName", prefix: "" })
     expect(ctx("{% en§")).toMatchObject({ kind: "tagName", prefix: "en" })
