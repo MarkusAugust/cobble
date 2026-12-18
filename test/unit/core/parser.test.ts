@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type * as ast from "../../../src/core/ast"
+import { lex } from "../../../src/core/lexer"
 import { parse } from "../../../src/core/parser"
 
 const codes = (text: string) => parse(text).diagnostics.map((d) => d.code)
@@ -409,30 +410,121 @@ describe("a string whose closing quote is missing, before HTML", () => {
     }
   })
 
-  test("a string is cut when the rest of its tag doesn't read as an expression", () => {
-    for (const text of [
-      // A bracket opened after the string is still open at the delimiter.
-      '{{ "a }}" ~ [b }}',
-      '{{ "a }}" ~ f(b }}',
-      // `.` takes a name, not an operand.
-      '{{ "a }}".("b") }}',
-      '{{ "a }}" ~ b.-1 }}',
-      // Tag words belong in `{% %}` tags only.
-      '{{ "a }}" as b }}',
-      '{{ "a }}" with b }}',
-      '{{ "a }}" import b }}',
-      // A call needs a name before its `(`, and a named argument a name before its `=`.
-      '{{ "a }}"(b) }}',
-      '{{ f("a }}" = b) }}',
-      // Two operands in a row.
-      '{{ "a }}" b }}',
-      '{{ "a }}" ~ b "c" }}',
-      '{% include "a %}" with b c %}',
-    ]) {
-      const r = parse(text)
-      expect(r.tokens.find((t) => t.kind === "string")?.unterminated, text).toBe(true)
-      expect(r.diagnostics[0]?.code, text).toBe("E001")
+  /**
+   * After a string that contains its tag's close delimiter, whether the string is kept (true) or
+   * cut at the delimiter (false), for each kind of token the rest of the tag may go on with.
+   */
+  const TAILS: [string, boolean][] = [
+    // Right after the string: an operator, a filter, a test, a property, a subscript, the end.
+    ['{{ "a }}" }}', true],
+    ['{{ "a }}" ~ b }}', true],
+    ['{{ "a }}" not b }}', false],
+    ['{{ "a }}" | upper }}', true],
+    ['{{ "a }}" | 1 }}', false],
+    ['{{ "a }}" | "b" }}', false],
+    ['{{ "a }}" is empty }}', true],
+    ['{{ "a }}" is not empty }}', true],
+    ['{{ "a }}" is 1 }}', false],
+    ['{{ "a }}" is not 1 }}', false],
+    ['{{ "a }}" ~ b.c }}', true],
+    ['{{ "a }}" ~ list.0 }}', true],
+    ['{{ "a }}" ~ x.contains(y) }}', true],
+    ['{{ "a }}".("b") }}', false],
+    ['{{ "a }}" . "b" }}', false],
+    ['{{ "a }}"[0] }}', true],
+    ['{{ "a }}" ~ f(1) }}', true],
+    ['{{ "a }}" (b) }}', false],
+    ['{{ "a }}" ~ (b)(c) }}', false],
+    ['{{ f("a }}") }}', true],
+    ['{{ ["a }}"] }}', true],
+    ['{{ "a }}" ~ f(1] }}', false],
+    ['{{ "a }}" ~ [1) }}', false],
+    ['{{ f("a }}", b) }}', true],
+    ['{{ {"a }}": b} }}', true],
+    ['{{ "a }}" ? b : c }}', true],
+    ['{{ f("a }}", x = 1) }}', true],
+    ['{{ "a }}" = 1 }}', false],
+    ['{{ "a }}" b }}', false],
+    ['{{ "a }}" 1 }}', false],
+    ['{{ "a }}" "b" }}', false],
+    ['{{ "a }}" $ }}', false],
+    ['{{ "a }}" { }}', false],
+    // Where an operand is expected: unary operators, brackets, empty brackets.
+    ['{{ "a }}" ~ -b }}', true],
+    ['{{ "a }}" and not b }}', true],
+    ['{{ "a }}" ~ (b) }}', true],
+    ['{{ "a }}" ~ [b, c][0] }}', true],
+    ['{{ "a }}" ~ {"k": b} }}', true],
+    // In a map, `}}` closes two maps, not the tag.
+    ['{{ "a }}" ~ {"k": {"j": 1}} }}', true],
+    ['{{ "a }}" ~ {"k": {"j": 1}} b }}', false],
+    ['{{ "a }}" ~ f() ~ [] ~ {} }}', true],
+    ['{{ "a }}" ~ (] }}', false],
+    ['{{ "a }}" , . }}', false],
+    ['{{ "a }}" ~ * b }}', false],
+    ['{{ "a }}" ?: b }}', true],
+    // Half typed: the tag may end where an operand or a name is still missing, or in a bracket.
+    ['{{ "a }}" ~ }}', true],
+    ['{{ "a }}" | }}', true],
+    ['{{ "a }}" ~ b. }}', true],
+    ['{{ "a }}" ~ (b }}', true],
+    ['{{ "a }}" ~ f(b, }}', true],
+    // Not at the end of the text.
+    ['{{ "a }}" ~ b', false],
+    // Tag words belong in `{% %}` tags, and a custom tag takes any tokens.
+    ['{{ "a }}" as b }}', false],
+    ['{{ "a }}" with b }}', false],
+    ['{{ "a }}" import b }}', false],
+    ['{% import "a %}" as b %}', true],
+    ['{% from "a %}" import b as c, d %}', true],
+    ['{% include "a %}" with {"k": 1} only %}', true],
+    ['{% include "a %}" foo %}', false],
+    ['{% include "a %}" with b c %}', false],
+    ['{% mytag "a %}" b 1 "c" ) %}', true],
+  ]
+  for (const [text, kept] of TAILS) {
+    test(`${kept ? "keeps" : "cuts"} the string in ${text}`, () => {
+      const r = parse(text, { customTags: ["mytag"] })
+      expect(r.tokens.find((t) => t.kind === "string")?.unterminated ?? false).toBe(!kept)
+    })
+  }
+
+  test("what is learnt about a string is only reused in a tag with the same close delimiter", () => {
+    // The first string is cut, and the escaped quote in it is where a later string starts.
+    const nodes = (text: string, options = {}) => {
+      const r = parse(text, options)
+      return [
+        ...r.ast.body.filter((n) => n.type !== "Text").map((n) => `${n.type} ${n.range.start}`),
+        ...r.diagnostics.map((d) => `${d.code} ${d.start}`),
+      ]
     }
+    expect(nodes('{{ "a }} {% import \\"b %} " as y %}')).toEqual([
+      "Print 0",
+      "Import 9",
+      "E001 3",
+      "E006 19",
+    ])
+    expect(nodes('{% set x = "a %} {{ \\"b }} " | upper }}')).toEqual([
+      "Set 0",
+      "Print 17",
+      "E001 11",
+      "E006 20",
+    ])
+    expect(nodes('{% set x = "a %} {% mytag \\"b %} " zzz %}', { customTags: ["mytag"] })).toEqual([
+      "Set 0",
+      "Unknown 17",
+      "E001 11",
+      "E006 26",
+    ])
+  })
+
+  test("reading the rest of a tag leaves no diagnostics behind", () => {
+    expect(parse('{{ "a }}" ~ "#{ $ }" }}').diagnostics.map((d) => [d.code, d.start])).toEqual([
+      ["E006", 16],
+    ])
+    // Reading the rest nests one level deeper than lexing it, so only that read reaches E008.
+    const deep = `{{ "a }}" ~ ${'"#{ '.repeat(500)}x${' }"'.repeat(500)} }}`
+    expect(lex(deep).diagnostics).toEqual([])
   })
 
   test("the known case is reported exactly", () => {
