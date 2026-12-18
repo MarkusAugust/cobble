@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-18
+
+Templates stay readable while you type: an unclosed string, a half-written Kotlin template or
+very deep nesting no longer hides the rest of the file. Java and Kotlin sources are read with
+tokenizers instead of regular expressions, so far more controllers, model attributes and bean
+properties are found, and go to definition lands on the attribute's key. The language server
+picks up changed custom tags and new workspace folders straight away.
+
 ### Added
 - Diagnostic E008 for expressions, tags or string interpolations nested more than 500 levels
   deep.
@@ -32,7 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Adding or removing a workspace folder now picks up the templates and Java or Kotlin sources
   in it straight away, instead of after the next change to a source file.
 - Saving a Java or Kotlin file no longer makes the language server list every source folder
-  again; it only does that when a file is added.
+  again; it only does that when a file is added or deleted.
 - A failure while registering for settings changes or reading the workspace folders is logged
   instead of stopping the language server.
 - The matching end tag is the first tag suggestion inside an open block, ahead of `else` and

@@ -94,6 +94,7 @@ In a template rendered by such code, `{{ ` offers the model attributes with thei
 `{{ user.` offers the bean's properties, hover shows the Java type and where the attribute was
 added, and Go to Definition jumps into the Java or Kotlin source. Type inference is heuristic
 (no compiler involved) and silently gives up when it cannot follow an expression.
+Classes nested more than 200 levels deep inside other classes are not read.
 
 ## Snippets
 
@@ -147,7 +148,7 @@ Example for a Spring Boot project with custom filters:
 | E003 | An end tag or `else`/`elseif` without a matching open tag. |
 | E004 | The name after `endblock` does not match the opening `block`. |
 | E005 | A block tag (`if`, `for`, `block`, …) is never closed. |
-| E006 | The expression or statement could not be parsed. |
+| E006 | The expression or statement could not be parsed. The error is placed where parsing stopped, such as the `}}` after `{{ user. }}`. |
 | E007 | An `embed` body may only contain `block` tags. |
 | E008 | Expressions, tags or string interpolations are nested more than 500 levels deep. |
 | W001 | Unknown filter. |
@@ -189,7 +190,9 @@ language server, `src/client` is the VS Code glue, `syntaxes` holds the TextMate
 
 Releases are published by the `Release` workflow when a `v*` tag is pushed. The tag must match
 `package.json`'s version, and the repository needs a `VSCE_PAT` secret (an Azure DevOps personal
-access token with the *Marketplace › Manage* scope).
+access token with the *Marketplace › Manage* scope). The release notes are the version's section
+of `CHANGELOG.md`, so move the `Unreleased` entries under a heading such as `## [1.1.0] - date`
+before you tag; the workflow stops before publishing if that section is missing.
 
 ```
 bun run version:minor   # or version:patch / version:major
