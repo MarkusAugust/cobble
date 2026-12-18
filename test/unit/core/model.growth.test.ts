@@ -53,8 +53,18 @@ const SHAPES: Record<string, (n: number) => string> = {
     kotlin(
       `    model.addAllAttributes(${numbered(n, (i) => `mapOf("a${i}" to ${i}) + ("b${i}" to 1) + `)}m)\n`,
     ),
-  "a long chain of calls that keep a map's keys": (n) =>
-    kotlin(`    model.addAllAttributes(mapOf("a" to 1)${".toMutableMap().plus(m)".repeat(n)})\n`),
+  "a long chain of calls that keep a map's keys or add one": (n) =>
+    kotlin(
+      `    model.addAllAttributes(mapOf("a" to 1)${numbered(n, (i) => `.toMutableMap().plus("k${i}" to ${i})`)})\n`,
+    ),
+  "a pair in many brackets added to a map": (n) =>
+    kotlin(
+      `    model.addAllAttributes(mapOf("a" to 1) + ${"(".repeat(n)}"k" to 1${")".repeat(n)})\n`,
+    ),
+  "many additions to a local map": (n) =>
+    kotlin(
+      `    val m = mutableMapOf<String, Any>()\n${numbered(n, (i) => `    m += "k${i}" to ${i}\n    m.putAll(mapOf("p${i}" to 1))\n`)}    model.addAllAttributes(m)\n`,
+    ),
   "many Kotlin pairs after comments": (n) =>
     kotlin(
       `    model.addAllAttributes(mapOf(${numbered(n, (i) => `/* c */ "a${i}" to ${i}, `)}"z" to 0))\n`,

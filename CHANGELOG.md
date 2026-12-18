@@ -24,7 +24,9 @@ picks up changed custom tags and new workspace folders straight away.
   - `Map.ofEntries(Map.entry("a", 1))`, `Collections.singletonMap`, Guava's `ImmutableMap.of`, and
     copies such as `new HashMap<>(Map.of(…))` and `Map.copyOf(…)` give their keys;
   - in Kotlin, `mapOf(…) + mapOf(…)`, `+ ("k" to v)`, `.plus(…)`, `.toMap()` and
-    `.toMutableMap()` keep or add keys;
+    `.toMutableMap()` keep or add keys, and so do `m += "k" to v` and `m += mapOf(…)` on a local
+    map;
+  - `putAll(…)` adds a map's keys to a local map, or to a `ModelMap` or `Map` model;
   - named arguments are read, as in Ktor's `PebbleContent(template = "index.peb", model = …)` and
     Javalin's `ctx.render(filePath = "index.peb", model = …)`.
 

@@ -468,8 +468,13 @@ export class JavaModel {
     const arg = trimArg(masked, { start, end })
     if (arg.start >= arg.end) return []
     const operands = splitArgs(masked, arg.start, arg.end, "+")
-    if (operands.length > 1)
-      return operands.flatMap((o) => this.mapOrPairEntries(method, o, depth + 1))
+    if (operands.length > 1) {
+      // A literal among them makes it arithmetic or a string, as in `"a" + suffix`.
+      if (operands.some((o) => /^["'\d]/.test(masked[o.start]))) return []
+      const sum: MapEntry[] = []
+      for (const o of operands) sum.push(...this.mapOrPairEntries(method, o, depth + 1))
+      return sum
+    }
     let entries: MapEntry[]
     let next: number
     MAP_FACTORY.lastIndex = arg.start
@@ -498,6 +503,7 @@ export class JavaModel {
       entries = this.localMapEntries(method, name[0], depth)
       next = arg.start + name[0].length
     }
+    let owned = false
     while (next < arg.end) {
       MAP_KEEP.lastIndex = next
       const keep = MAP_KEEP.exec(masked)
@@ -511,10 +517,12 @@ export class JavaModel {
       const open = next + plus[0].length - 1
       const close = closingParen(masked, open)
       if (close === -1 || close >= arg.end) return []
-      entries = [
-        ...entries,
-        ...this.mapOrPairEntries(method, { start: open + 1, end: close }, depth + 1),
-      ]
+      // The entries may be a local map's, which are shared: copy them once, then add in place.
+      if (!owned) {
+        entries = [...entries]
+        owned = true
+      }
+      entries.push(...this.mapOrPairEntries(method, { start: open + 1, end: close }, depth + 1))
       next = close + 1
     }
     return entries
@@ -525,8 +533,15 @@ export class JavaModel {
     if (this.kotlinMethods.has(method)) {
       const { masked } = this.body(method)
       let { start, end } = trimArg(masked, arg)
-      // A pair in brackets: `m + ("k" to v)`.
-      while (masked[start] === "(" && closingParen(masked, start) === end - 1)
+      // A pair in brackets: `m + ("k" to v)`. Each layer is matched with a scan, so only a few
+      // are taken off.
+      for (
+        let layer = 0;
+        layer < MAX_PAIR_BRACKETS &&
+        masked[start] === "(" &&
+        closingParen(masked, start) === end - 1;
+        layer++
+      )
         ({ start, end } = trimArg(masked, { start: start + 1, end: end - 1 }))
       const pair = this.pairEntry(method, { start, end })
       if (pair) return [pair]
@@ -632,6 +647,28 @@ export class JavaModel {
         const name = k ? stringAt(code, k) : undefined
         if (name !== undefined && v)
           puts.push({ name, type: this.typeAt(code, v, cls, method), at: k.start + 1 })
+        continue
+      }
+      // `m += "k" to v` or `m += mapOf(…)` in Kotlin, `m.putAll(…)` in either.
+      MAP_ADD.lastIndex = after
+      const add = MAP_ADD.exec(masked)
+      if (add) {
+        const from = after + add[0].length
+        puts.push(
+          ...this.mapOrPairEntries(
+            method,
+            { start: from, end: statementEnd(masked, from) },
+            depth + 1,
+          ),
+        )
+        continue
+      }
+      MAP_PUT_ALL.lastIndex = after
+      const putAll = MAP_PUT_ALL.exec(masked)
+      if (putAll) {
+        const argsStart = after + putAll[0].length
+        const argsEnd = closingParen(masked, argsStart - 1)
+        if (argsEnd !== -1) puts.push(...this.mapEntries(method, argsStart, argsEnd, depth + 1))
       }
     }
     const entries = [...inits, ...indexed, ...puts]
@@ -734,13 +771,13 @@ export class JavaModel {
         out.push(attribute(entry))
     }
     const re =
-      /\.(addAttribute|put|addObject|addAttributeIfAbsent|addAllAttributes|mergeAttributes|addAllObjects)\s*\(/g
+      /\.(addAttribute|put|addObject|addAttributeIfAbsent|addAllAttributes|mergeAttributes|addAllObjects|putAll)\s*\(/g
     for (const m of masked.matchAll(re)) {
       const argsStart = m.index + m[0].length
       const argsEnd = closingParen(masked, argsStart - 1)
       if (argsEnd === -1) continue
       const args = splitArgs(masked, argsStart, argsEnd)
-      if (/^(addAll|merge)/.test(m[1])) {
+      if (/^(addAll|merge|putAll)/.test(m[1])) {
         // A map's keys; a collection would get generated names, which are not guessed.
         if (args.length === 1)
           for (const entry of this.mapEntries(method, args[0].start, args[0].end))
@@ -1033,6 +1070,12 @@ const MAP_COPY = new RegExp(
 )
 /** After a map: a call that gives a map with the same keys, such as `.toMutableMap()`. */
 const MAP_KEEP = /\s*\??\.\s*(?:toMap|toMutableMap|toSortedMap)\s*\(\s*\)/y
+/** How many brackets around a pair added to a map are taken off. */
+const MAX_PAIR_BRACKETS = 3
+/** After a local map's name: Kotlin's `+=`, which adds a map or a pair to it. */
+const MAP_ADD = /\s*\+=\s*/y
+/** After a local map's name: `.putAll(`. */
+const MAP_PUT_ALL = /\.putAll\s*\(/y
 /** After a map: Kotlin's `.plus(`, which adds the keys of its argument. */
 const MAP_PLUS = /\s*\??\.\s*plus\s*\(/y
 /** A name at a position. */

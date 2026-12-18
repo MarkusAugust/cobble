@@ -640,3 +640,29 @@ describe("kotlin maps with calls after them", () => {
     expect(names(model, "k.peb")).toEqual(["b"])
   })
 })
+
+describe("kotlin sums of maps and additions to a local map", () => {
+  const modelOf = (text: string) => new JavaModel([parseKotlin(`package a\n${text}`, "/K.kt")])
+  const names = (model: JavaModel, view: string) => model.attributesForView(view).map((a) => a.name)
+
+  test("+= and putAll add to a local map", () => {
+    const model = modelOf(
+      'fun Route.r() {\n  get("/") {\n    val m = mutableMapOf<String, Any>("a" to 1)\n    m += "b" to 2\n    m += mapOf("c" to 3)\n    m.putAll(mapOf("d" to 4))\n    call.respond(PebbleContent("v", m))\n  }\n}',
+    )
+    expect(names(model, "v")).toEqual(["a", "b", "c", "d"])
+  })
+
+  test("a pair with a constant for its key gives no name, and the others still count", () => {
+    const model = modelOf(
+      'fun Route.r() {\n  get("/") { call.respond(PebbleContent("v", mapOf(KEY to 1, "b" to 2))) }\n}',
+    )
+    expect(names(model, "v")).toEqual(["b"])
+  })
+
+  test("sums and brackets nested past the depth limit give no keys", () => {
+    const model = modelOf(
+      'fun Route.r() {\n  get("/") { call.respond(PebbleContent("v", mapOf("a" to 1) + (mapOf("b" to 2) + (mapOf("c" to 3) + (mapOf("d" to 4)))))) }\n}',
+    )
+    expect(names(model, "v")).toEqual(["a", "b"])
+  })
+})
