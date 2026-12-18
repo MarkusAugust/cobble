@@ -124,7 +124,11 @@ export function symbolAt(analysis: Analysis, offset: number): Symbol | null {
       const alias = model.imports.find(
         (imp) => imp.kind === "import" && imp.alias?.name === objectName,
       )
-      if (alias?.ref.literalName)
+      // A macro does not see the template's aliases.
+      const visible = scopeAt(analysis.ast, model, call.callee.object.range.start).variables.some(
+        (v) => v.name === objectName && v.kind === "import-alias",
+      )
+      if (alias?.ref.literalName && visible)
         return {
           kind: "macro",
           name: call.callee.property.name,
@@ -181,6 +185,18 @@ export function localReferences(
         symbol.name,
       ) ?? []
     )
+  // `from … import m as alias` names a macro, not a variable: its uses are the calls by it.
+  const fromAlias = model.imports.some((imp) =>
+    imp.names?.some((n) => n.alias?.range.start === symbol.definition.start),
+  )
+  if (fromAlias) {
+    out.push(symbol.definition)
+    forEachExpr(analysis, (e) => {
+      if (e.type === "Call" && e.callee.type === "Variable" && e.callee.name === symbol.name)
+        out.push(e.callee.range)
+    })
+    return out.sort((a, b) => a.start - b.start)
+  }
   const resolved = resolveVariables(analysis.ast, model)
   // Every `set` of one name in one scope is the same variable, so all of them go together.
   const binding = resolved.bindings.get(symbol.definition.start)
@@ -238,6 +254,8 @@ export function macroReferences(
       }
     } else if (imp.alias) namespaces.add(imp.alias.name)
   }
+  // Only calls where the alias is visible: a macro does not see the template's aliases.
+  const resolved = namespaces.size > 0 ? resolveVariables(analysis.ast, model) : undefined
   forEachExpr(analysis, (e) => {
     if (e.type !== "Call") return
     if (e.callee.type === "Variable")
@@ -245,7 +263,8 @@ export function macroReferences(
     if (
       e.callee.type === "Member" &&
       e.callee.object.type === "Variable" &&
-      namespaces.has(e.callee.object.name)
+      namespaces.has(e.callee.object.name) &&
+      resolved?.variables.get(e.callee.object)?.kind === "import-alias"
     )
       add(e.callee.property.name, e.callee.property.range)
   })
