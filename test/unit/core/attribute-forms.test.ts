@@ -136,7 +136,7 @@ const JAVA: Case[] = [
     // A handler lists each name once, the first time it is added, whatever adds it.
     name: "attributes added again, from maps, inline or local",
     source:
-      'package a;\n@Controller\nclass C {\n  @GetMapping("/a") String a(Model model) {\n    model.addAttribute("a", 1);\n    model.addAttribute("a", "s");\n    model.addAllAttributes(Map.of("a", 2, "b", 3));\n    model.addAllAttributes(Map.of("c", 4));\n    model.addAllAttributes(Map.of("f", 1));\n    Map<String, Object> p = Map.of("d", 5);\n    Map<String, Object> q = Map.of("e", 6);\n    model.addAllAttributes(p);\n    model.addAllAttributes(q);\n    return "a";\n  }\n}',
+      'package a;\n@Controller\nclass C {\n  @GetMapping("/a") String a(Model model) {\n    model.addAttribute("a", 1);\n    model.addAttribute("a", "s");\n    model.addAllAttributes(Map.of("a", 2, "b", 3));\n    model.addAllAttributes(Map.of("c", 4));\n    model.addAllAttributes(Map.of("f", 4));\n    Map<String, Object> p = Map.of("d", 5);\n    Map<String, Object> q = Map.of("e", 6);\n    model.addAllAttributes(p);\n    model.addAllAttributes(q);\n    return "a";\n  }\n}',
     views: { a: ["a:Integer", "b:Integer", "c:Integer", "f:Integer", "d:Integer", "e:Integer"] },
   },
 ]
@@ -206,6 +206,14 @@ const KOTLIN: Case[] = [
     name: "a pair written without a space before `to`",
     source: route('    call.respondTemplate("v", mapOf("a"to 1, "b"to"x"))'),
     views: { v: ["a:Integer", "b:String"] },
+  },
+  {
+    // Only `to` itself is the pair function; other infix functions that start with it are not.
+    name: "infix functions whose names start with to",
+    source: route(
+      '    call.respondTemplate("v", mapOf("a" toPair 1))\n    call.respondTemplate("w", mapOf("b" to2 1))\n    call.respondTemplate("u", mapOf("c" to_ 1))',
+    ),
+    views: { v: [], w: [], u: [] },
   },
   {
     name: "+= with the map on the next line",
