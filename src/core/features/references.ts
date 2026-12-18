@@ -175,42 +175,10 @@ export function localReferences(
     })
     return out.sort((a, b) => a.start - b.start)
   }
-  if (symbol.kind === "macro") {
-    if (!symbol.template) {
-      for (const m of model.macros) if (m.name === symbol.name) out.push(m.nameRange)
-      forEachExpr(analysis, (e) => {
-        if (e.type === "Call" && e.callee.type === "Variable" && e.callee.name === symbol.name)
-          out.push(e.callee.range)
-      })
-      return out
-    }
-    // Imported macro: the from-import name and every call through alias or namespace.
-    const callNames = new Set<string>()
-    const namespaces = new Set<string>()
-    for (const imp of model.imports) {
-      if (imp.ref.literalName !== symbol.template) continue
-      if (imp.kind === "from") {
-        for (const n of imp.names ?? []) {
-          if (n.name.name !== symbol.name) continue
-          out.push(n.name.range)
-          if (!forRename || !n.alias) callNames.add((n.alias ?? n.name).name)
-        }
-      } else if (imp.alias) namespaces.add(imp.alias.name)
-    }
-    forEachExpr(analysis, (e) => {
-      if (e.type !== "Call") return
-      if (e.callee.type === "Variable" && callNames.has(e.callee.name)) out.push(e.callee.range)
-      if (
-        e.callee.type === "Member" &&
-        e.callee.object.type === "Variable" &&
-        namespaces.has(e.callee.object.name) &&
-        e.callee.property.name === symbol.name
-      ) {
-        out.push(e.callee.property.range)
-      }
-    })
-    return out
-  }
+  if (symbol.kind === "macro")
+    return (
+      macroReferences(analysis, [symbol.name], symbol.template, forRename).get(symbol.name) ?? []
+    )
   out.push(symbol.definition)
   const resolved = resolveVariables(analysis.ast, model)
   forEachExpr(analysis, (e) => {
@@ -219,6 +187,59 @@ export function localReferences(
     if (v?.range && v.range.start === symbol.definition.start) out.push(e.range)
   })
   return out.sort((a, b) => a.start - b.start)
+}
+
+/**
+ * `localReferences` for several macros at once, by name: one walk over the file instead of one
+ * per macro. `template` is where the macros are imported from, or none for macros defined here.
+ */
+export function macroReferences(
+  analysis: Analysis,
+  names: Iterable<string>,
+  template?: string,
+  forRename = false,
+): Map<string, ast.Range[]> {
+  const out = new Map<string, ast.Range[]>()
+  for (const name of names) out.set(name, [])
+  const { model } = analysis
+  if (!template) {
+    for (const m of model.macros) out.get(m.name)?.push(m.nameRange)
+    forEachExpr(analysis, (e) => {
+      if (e.type === "Call" && e.callee.type === "Variable")
+        out.get(e.callee.name)?.push(e.callee.range)
+    })
+    return out
+  }
+  // Imported macros: the from-import names and every call through an alias or a namespace.
+  const callNames = new Map<string, string[]>()
+  const namespaces = new Set<string>()
+  for (const imp of model.imports) {
+    if (imp.ref.literalName !== template) continue
+    if (imp.kind === "from") {
+      for (const n of imp.names ?? []) {
+        const ranges = out.get(n.name.name)
+        if (!ranges) continue
+        ranges.push(n.name.range)
+        if (forRename && n.alias) continue
+        const callName = (n.alias ?? n.name).name
+        const called = callNames.get(callName) ?? []
+        if (!called.includes(n.name.name)) called.push(n.name.name)
+        callNames.set(callName, called)
+      }
+    } else if (imp.alias) namespaces.add(imp.alias.name)
+  }
+  forEachExpr(analysis, (e) => {
+    if (e.type !== "Call") return
+    if (e.callee.type === "Variable")
+      for (const name of callNames.get(e.callee.name) ?? []) out.get(name)?.push(e.callee.range)
+    if (
+      e.callee.type === "Member" &&
+      e.callee.object.type === "Variable" &&
+      namespaces.has(e.callee.object.name)
+    )
+      out.get(e.callee.property.name)?.push(e.callee.property.range)
+  })
+  return out
 }
 
 function forEachExpr(analysis: Analysis, visit: (e: ast.Expr) => void) {

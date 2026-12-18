@@ -5,6 +5,7 @@ import {
   ast,
   buildSpec,
   localReferences,
+  locate,
   scopeAt,
   semanticTokens,
   symbolAt,
@@ -241,6 +242,27 @@ describe("variables are resolved as scopeAt resolves them", () => {
           ].sort((a, b) => a.start - b.start)
           expect(localReferences(analysis, symbol)).toEqual(expected)
         }
+      }),
+    )
+  })
+})
+
+describe("locate", () => {
+  test("the parents are the statements around the innermost node at the offset", () => {
+    fc.assert(
+      fc.property(someTemplate, fc.nat(), (text, n) => {
+        const analysis = analyze(text)
+        const offset = n % (text.length + 1)
+        // Copying the parents at every node that contains the offset, as locate used to.
+        let expected: ast.Statement[] = []
+        ast.walk(analysis.ast.body, (node, parents) => {
+          if (offset < node.range.start || offset > node.range.end) return
+          if (node.type === "Text" || node.type === "Comment") return
+          expected = [...parents]
+        })
+        const actual = locate(analysis.ast, offset).parents
+        expect(actual.length).toBe(expected.length)
+        expect(actual.every((p, i) => p === expected[i])).toBe(true)
       }),
     )
   })

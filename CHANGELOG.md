@@ -175,6 +175,8 @@ picks up changed custom tags and new workspace folders straight away.
   `{% elseif b %}` tags took 2 seconds and now takes under 10 ms. Find references to a `set`
   variable used many times, the quick fixes for a file with many wrong `{% endblock name %}`
   tags, and most features in tags nested hundreds of levels deep were slow in the same way.
+  So were the usage counts above 2,000 macros in one file, which took 5 seconds, and find
+  references to a macro from a template that imports its file thousands of times.
 
 ## [1.0.3] - 2026-10-05
 
