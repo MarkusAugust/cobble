@@ -18,7 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - in Kotlin, `mapOf(…) + mapOf(…)`, `+ ("k" to v)`, `.plus(…)`, `.toMap()` and
     `.toMutableMap()` keep or add keys, and so do `m += "k" to v` and `m += mapOf(…)` on a local
     map;
-  - `putAll(…)` adds a map's keys to a local map, or to a `ModelMap` or `Map` model;
+  - `putAll(…)` in a handler gives the map's keys, whatever map it is called on, as `put(…)`
+    already does, so `model.putAll(…)` on a `ModelMap` counts and so does `other.putAll(…)`;
   - named arguments are read, as in Ktor's `PebbleContent(template = "index.peb", model = …)` and
     Javalin's `ctx.render(filePath = "index.peb", model = …)`.
 
@@ -79,9 +80,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `@ModelAttribute(name = "signup")` names the attribute `signup`, as Spring reads it, instead of
   naming it after the type.
 - The type of a local variable whose name holds a `$`, such as `u$1`, is found.
-- A method that adds thousands of attributes is read in time that grows in proportion to their
-  number, as long as their values are not local variables or fields, whose types are still
-  looked up one at a time.
+- A method that adds thousands of attributes, or passes one map many times, is read in time that
+  grows in proportion to their number, as long as their values are not local variables or
+  fields, whose types are still looked up one at a time. A map added to itself, as in `m += m`,
+  no longer grows with each addition, which could stop the Java model from loading.
 - Kotlin's `MutableList`, `MutableSet`, `MutableCollection` and `MutableIterable` give the element
   type in a `for` loop, like `List` does.
 - Java sources are read with a small tokenizer instead of regular expressions, so controllers,

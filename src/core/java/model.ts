@@ -352,18 +352,24 @@ export class JavaModel {
       }
       const isHandler = m.annotations.some((a) => MAPPING_ANNOTATIONS.has(a.name))
       const perView = new Map<string, TemplateAttribute[]>()
+      // A view rendered many times with the same map gets each name once, not once per call.
+      const rendered = new Map<string, Set<string>>()
       for (const call of this.renderCallsOf(m)) {
         const list = perView.get(call.view) ?? []
-        list.push(
-          ...call.attributes.map((a) => ({
+        const names = rendered.get(call.view) ?? new Set<string>()
+        for (const a of call.attributes) {
+          if (names.has(a.name)) continue
+          names.add(a.name)
+          list.push({
             ...a,
             className: cls.name,
             methodName: m.name,
             filePath: cls.filePath,
             global: false,
-          })),
-        )
+          })
+        }
         perView.set(call.view, list)
+        rendered.set(call.view, names)
       }
       // A ModelAndView is rendered even from a @RestController or @ResponseBody handler.
       const rendersBody =
@@ -471,9 +477,9 @@ export class JavaModel {
     if (operands.length > 1) {
       // A literal among them makes it arithmetic or a string, as in `"a" + suffix`.
       if (operands.some((o) => /^["'\d]/.test(masked[o.start]))) return []
-      const sum: MapEntry[] = []
-      for (const o of operands) sum.push(...this.mapOrPairEntries(method, o, depth + 1))
-      return sum
+      const sum = new Entries()
+      for (const o of operands) sum.add(this.mapOrPairEntries(method, o, depth + 1))
+      return sum.list
     }
     let entries: MapEntry[]
     let next: number
@@ -503,7 +509,8 @@ export class JavaModel {
       entries = this.localMapEntries(method, name[0], depth)
       next = arg.start + name[0].length
     }
-    let owned = false
+    // Filled only when something adds to the map: `entries` may be a local map's, which are shared.
+    let added: Entries | undefined
     while (next < arg.end) {
       MAP_KEEP.lastIndex = next
       const keep = MAP_KEEP.exec(masked)
@@ -517,15 +524,14 @@ export class JavaModel {
       const open = next + plus[0].length - 1
       const close = closingParen(masked, open)
       if (close === -1 || close >= arg.end) return []
-      // The entries may be a local map's, which are shared: copy them once, then add in place.
-      if (!owned) {
-        entries = [...entries]
-        owned = true
+      if (!added) {
+        added = new Entries()
+        added.add(entries)
       }
-      entries.push(...this.mapOrPairEntries(method, { start: open + 1, end: close }, depth + 1))
+      added.add(this.mapOrPairEntries(method, { start: open + 1, end: close }, depth + 1))
       next = close + 1
     }
-    return entries
+    return added ? added.list : entries
   }
 
   /** Entries of a map, or the one entry of a Kotlin pair such as `"k" to v` added to a map. */
@@ -609,9 +615,10 @@ export class JavaModel {
     const known = body.maps.get(key)
     if (known) return known
     // Each place the name is used is looked at once per name, so many maps stay linear.
-    const inits: MapEntry[] = []
-    const indexed: MapEntry[] = []
-    const puts: MapEntry[] = []
+    // Each list holds a key once, so a map added to itself doesn't grow.
+    const inits = new Entries()
+    const indexed = new Entries()
+    const puts = new Entries()
     let initialised = false
     for (const at of namesOf(body).get(name) ?? []) {
       const after = at + name.length
@@ -621,7 +628,7 @@ export class JavaModel {
         if (init) {
           initialised = true
           const from = after + init[0].length
-          inits.push(...this.mapEntries(method, from, statementEnd(masked, from), depth + 1))
+          inits.add(this.mapEntries(method, from, statementEnd(masked, from), depth + 1))
           continue
         }
       }
@@ -630,11 +637,13 @@ export class JavaModel {
       if (index) {
         const q = after + index[0].indexOf('"') + 1
         const from = after + index[0].length
-        indexed.push({
-          name: method.body.slice(q, q + index[1].length),
-          type: this.typeAt(code, { start: from, end: statementEnd(masked, from) }, cls, method),
-          at: q,
-        })
+        indexed.add([
+          {
+            name: method.body.slice(q, q + index[1].length),
+            type: this.typeAt(code, { start: from, end: statementEnd(masked, from) }, cls, method),
+            at: q,
+          },
+        ])
         continue
       }
       MAP_PUT.lastIndex = after
@@ -646,7 +655,7 @@ export class JavaModel {
         const [k, v] = splitArgs(masked, argsStart, argsEnd)
         const name = k ? stringAt(code, k) : undefined
         if (name !== undefined && v)
-          puts.push({ name, type: this.typeAt(code, v, cls, method), at: k.start + 1 })
+          puts.add([{ name, type: this.typeAt(code, v, cls, method), at: k.start + 1 }])
         continue
       }
       // `m += "k" to v` or `m += mapOf(…)` in Kotlin, `m.putAll(…)` in either.
@@ -654,8 +663,8 @@ export class JavaModel {
       const add = MAP_ADD.exec(masked)
       if (add) {
         const from = after + add[0].length
-        puts.push(
-          ...this.mapOrPairEntries(
+        puts.add(
+          this.mapOrPairEntries(
             method,
             { start: from, end: statementEnd(masked, from) },
             depth + 1,
@@ -668,12 +677,15 @@ export class JavaModel {
       if (putAll) {
         const argsStart = after + putAll[0].length
         const argsEnd = closingParen(masked, argsStart - 1)
-        if (argsEnd !== -1) puts.push(...this.mapEntries(method, argsStart, argsEnd, depth + 1))
+        if (argsEnd !== -1) puts.add(this.mapEntries(method, argsStart, argsEnd, depth + 1))
       }
     }
-    const entries = [...inits, ...indexed, ...puts]
-    body.maps.set(key, entries)
-    return entries
+    const all = new Entries()
+    all.add(inits.list)
+    all.add(indexed.list)
+    all.add(puts.list)
+    body.maps.set(key, all.list)
+    return all.list
   }
 
   /** The type of the expression at `arg` in a method body, or `Object`. */
@@ -731,10 +743,26 @@ export class JavaModel {
     })
     const typeOf = (value: Arg) => this.typeAt(code, value, cls, method)
     const keyAt = (key: Arg) => stringAt(code, key)
+    // Each name once, and each map expression read once: the same map passed many times would
+    // otherwise give its keys once per call.
+    const names = new Set<string>()
+    const readMaps = new Set<string>()
+    const add = (a: TemplateAttribute) => {
+      if (names.has(a.name)) return
+      names.add(a.name)
+      out.push(a)
+    }
+    const addMap = (arg: Arg) => {
+      const text = code.slice(arg.start, arg.end)
+      if (readMaps.has(text)) return
+      readMaps.add(text)
+      for (const entry of this.mapEntries(method, arg.start, arg.end))
+        if (!names.has(entry.name)) add(attribute(entry))
+    }
     for (const p of method.params) {
       const ann = p.annotations.find((a) => a.name === "ModelAttribute")
       if (ann)
-        out.push({
+        add({
           name: ann.value ?? lowerFirst(p.type.name),
           type: p.type,
           className: cls.name,
@@ -747,7 +775,7 @@ export class JavaModel {
     for (const m of masked.matchAll(/\b(model|mav|modelAndView)\s*\[\s*"(_*)"\s*\]\s*=\s*/g)) {
       const q = m.index + m[0].indexOf('"') + 1
       const from = m.index + m[0].length
-      out.push(
+      add(
         attribute({
           name: method.body.slice(q, q + m[2].length),
           type: typeOf({ start: from, end: statementEnd(masked, from) }),
@@ -763,12 +791,10 @@ export class JavaModel {
       // ModelAndView(view, "name", object): one attribute.
       const single = args.length === 3 ? keyAt(args[1]) : undefined
       if (single !== undefined) {
-        out.push(attribute({ name: single, type: typeOf(args[2]), at: args[1].start + 1 }))
+        add(attribute({ name: single, type: typeOf(args[2]), at: args[1].start + 1 }))
         continue
       }
-      if (!args[1]) continue
-      for (const entry of this.mapEntries(method, args[1].start, args[1].end))
-        out.push(attribute(entry))
+      if (args[1]) addMap(args[1])
     }
     const re =
       /\.(addAttribute|put|addObject|addAttributeIfAbsent|addAllAttributes|mergeAttributes|addAllObjects|putAll)\s*\(/g
@@ -779,15 +805,13 @@ export class JavaModel {
       const args = splitArgs(masked, argsStart, argsEnd)
       if (/^(addAll|merge|putAll)/.test(m[1])) {
         // A map's keys; a collection would get generated names, which are not guessed.
-        if (args.length === 1)
-          for (const entry of this.mapEntries(method, args[0].start, args[0].end))
-            out.push(attribute(entry))
+        if (args.length === 1) addMap(args[0])
         continue
       }
       if (args.length < 2) continue
       const name = keyAt(args[0])
       if (name === undefined) continue
-      out.push(attribute({ name, type: typeOf(args[1]), at: args[0].start + 1 }))
+      add(attribute({ name, type: typeOf(args[1]), at: args[0].start + 1 }))
     }
     return out
   }
@@ -1040,6 +1064,20 @@ interface MapEntry {
   name: string
   type: JavaType
   at: number
+}
+
+/** Entries of a map, each key once: the first entry added for a key is kept. */
+class Entries {
+  readonly list: MapEntry[] = []
+  private readonly names = new Set<string>()
+
+  add(entries: readonly MapEntry[]) {
+    for (const entry of entries) {
+      if (this.names.has(entry.name)) continue
+      this.names.add(entry.name)
+      this.list.push(entry)
+    }
+  }
 }
 
 /** A piece of a method body, from `start` up to `end`. */
