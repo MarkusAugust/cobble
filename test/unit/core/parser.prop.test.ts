@@ -218,6 +218,7 @@ const htmlText = fc.constantFrom(
   "{{ 'x' }}",
   '{{ "y" | upper }}',
   "{% if a %}x{% endif %}",
+  "<style>a { color: #b00020; }</style>",
 )
 const html = fc.array(fc.oneof(element, htmlText), { maxLength: 6 }).map((parts) => parts.join(""))
 
@@ -301,6 +302,10 @@ describe("half-typed tags in HTML templates", () => {
     "{% endif",
     "{% block c",
     "{% set x = {",
+    '{{ "Hei #{',
+    '{{ "Hei #',
+    "{% set x ",
+    '{% import "f.peb" as ',
   )
 
   test("diagnostics stay near the edit and the tags after it keep their structure", () => {

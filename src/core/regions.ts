@@ -107,16 +107,20 @@ export function isInsideExpression(regions: Region[], offset: number): boolean {
 
 /**
  * Replaces every Pebble region with spaces (keeping line breaks) so an HTML language service
- * sees plain HTML with identical offsets.
+ * sees plain HTML with identical offsets. Of a print or tag left without its close delimiter only
+ * the open delimiter is masked: it is still being typed, and the HTML it runs into, such as the
+ * closing quote of an attribute, should keep its meaning.
  */
 export function maskPebble(text: string, regions: Region[]): string {
   if (regions.length === 0) return text
   let out = ""
   let pos = 0
   for (const r of regions) {
+    const unclosed = (r.kind === "print" || r.kind === "execute") && r.innerEnd === r.end
+    const end = unclosed ? r.innerStart : r.end
     out += text.slice(pos, r.start)
-    out += text.slice(r.start, r.end).replace(/[^\n\r]/g, " ")
-    pos = r.end
+    out += text.slice(r.start, end).replace(/[^\n\r]/g, " ")
+    pos = end
   }
   return out + text.slice(pos)
 }

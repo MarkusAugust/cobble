@@ -41,12 +41,14 @@ picks up changed custom tags and new workspace folders straight away.
     Javalin's `ctx.render(filePath = "index.peb", model = …)`.
 
 ### Fixed
-- A tag or string left open while typing no longer swallows the rest of the file. A tag whose
-  `}}` or `%}` is missing, like `{{ user.` or `{% if a`, ends before the next `{{`, `{%` or
-  `{#`, and neither opens nor closes a block. A string whose closing quote is missing ends at its
-  tag's `}}` or `%}`, or before the next tag, when it never closes or when the text after its
-  closing quote doesn't read as the rest of an expression, as with the HTML in
-  `<p>{{ "abc }}</p><a href="/x">`. The tags after it keep their highlighting, completion,
+- A tag, string or interpolation left open while typing no longer swallows the rest of the file.
+  A tag whose `}}` or `%}` is missing, like `{{ user.` or `{% if a`, ends before the next `{{`,
+  `{%` or `{#`, or at the end of its own line when the next one is on a later line. It neither
+  opens nor closes a block, nor declares a variable or an import, and the HTML around it keeps
+  its outline. A string whose closing quote is missing ends at its tag's `}}` or `%}`, or where
+  its tag ends, when it never closes or when the text after its closing quote doesn't read as
+  the rest of an expression, as with the HTML in `<p>{{ "abc }}</p><a href="/x">`. So does an
+  interpolation, as in `{{ "Hei #{`. The tags after it keep their highlighting, completion,
   symbols, folding and diagnostics. Valid templates parse as before, also strings that contain
   `}}`, `{{` or `{%` while the rest of their tag is half typed, as in `{{ "}}" | }}`. The one
   exception is a map whose first key is a map written without a space, like `{{"a": 1}: 2}`,
