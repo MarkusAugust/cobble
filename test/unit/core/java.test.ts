@@ -848,6 +848,8 @@ describe("names Spring derives from a type, as Conventions does", () => {
           "  @ModelAttribute public SiteSettings settings() { return null; }",
           "  @ModelAttribute public Page<Order> orders() { return null; }",
           "  @ModelAttribute public Mono<Account> account() { return null; }",
+          "  @ModelAttribute public Mono<List<Account>> accounts() { return null; }",
+          "  @ModelAttribute public Flux<?> anything() { return null; }",
           "  @ModelAttribute public List rawList() { return null; }",
           "  @ModelAttribute public List<?> anyList() { return null; }",
           '  @GetMapping("/v") String v(@ModelAttribute ArrayList<Item> items, @ModelAttribute Form form) { return "v"; }',
@@ -865,6 +867,9 @@ describe("names Spring derives from a type, as Conventions does", () => {
       "siteSettings:SiteSettings",
       "page:Page<Order>",
       "accountMono:Mono<Account>",
+      // Spring names a reactive value after its raw class, without looking further in.
+      "listMono:Mono<List<Account>>",
+      "objectFlux:Flux<?>",
       "itemList:ArrayList<Item>",
       "form:Form",
     ])
@@ -882,6 +887,7 @@ describe("names Spring derives from a type, as Conventions does", () => {
           "  @ModelAttribute fun books(): Array<Book> = arrayOf()",
           "  @ModelAttribute fun counts(): IntArray = intArrayOf()",
           "  @ModelAttribute fun library(): Branch = Branch()",
+          "  @ModelAttribute fun anything(): List<*> = listOf<Any>()",
           '  @GetMapping("/v") fun v(@ModelAttribute items: List<Item>) = "v"',
           "}",
         ].join("\n"),

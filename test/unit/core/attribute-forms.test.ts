@@ -149,6 +149,13 @@ const JAVA: Case[] = [
       'package a;\n@Controller\nclass C {\n  @GetMapping("/s") String s(Model model) {\n    Preferences prefs = new Preferences("nb", true);\n    model.addAllAttributes(new HashMap<String, Object>() {{\n      put("preferences", prefs);\n      this.put("count", 1);\n      put(key, "ignored");\n    }});\n    return "s";\n  }\n}',
     views: { s: ["preferences:Preferences", "count:Integer"] },
   },
+  {
+    name: "puts in a nested double-brace map belong to that map",
+    source: javaClass(
+      '  void f(Context ctx) {\n    ctx.render("v", new HashMap<String, Object>() {{\n      put("a", new HashMap<String, Object>() {{ put("z", 1); }});\n      put("b", 2);\n    }});\n  }',
+    ),
+    views: { v: ["a:HashMap<String, Object>", "b:Integer"] },
+  },
 ]
 
 const KOTLIN: Case[] = [
@@ -273,6 +280,26 @@ const KOTLIN: Case[] = [
     source:
       'package a\n@Controller\nclass K {\n  @GetMapping("/a") fun a(model: Model, archive: List<Event>): String {\n    model.addAllAttributes(linkedMapOf(Pair("archive", archive)))\n    return "a"\n  }\n}\nfun Route.f(headline: Headline, stats: Stats) {\n  get("/") {\n    call.respond(\n      PebbleContent(\n        "d.peb",\n        mapOf<String, Any>(\n          // the headline goes first\n          "headline" to headline,\n          Pair("stats", stats),\n        ),\n        locale = Locale.ENGLISH,\n      ),\n    )\n  }\n}',
     views: { a: ["archive:List<Event>"], "d.peb": ["headline:Headline", "stats:Stats"] },
+  },
+  {
+    // Only the block's own statements fill the map; nested blocks fill other maps or none.
+    name: "puts in nested blocks don't fill the outer map",
+    source: route(
+      [
+        '    call.respondTemplate("a", buildMap { put("a", buildMap { put("z", 1) }); put("b", 2) })',
+        '    call.respondTemplate("b", buildMap { put("a", mutableMapOf<String, Any>().apply { put("z", 1) }) })',
+        '    call.respondTemplate("c", buildMap { put("a", 1); with(other) { this["z"] = 2 } })',
+        "    val m = mutableMapOf<String, Any>()",
+        '    call.respondTemplate("d", mutableMapOf<String, Any>().also { it.put("b", 2); listOf(m).forEach { it.put("z", 3) } })',
+      ].join("\n"),
+    ),
+    views: { a: ["a", "b:Integer"], b: ["a"], c: ["a:Integer"], d: ["b:Integer"] },
+  },
+  {
+    // Map.of takes keys and values, so a Pair is a value there, not an entry.
+    name: "a Pair as a value of Java's Map.of",
+    source: route('    call.respondTemplate("v", java.util.Map.of("k", Pair("a", 1)))'),
+    views: { v: ["k"] },
   },
 ]
 
