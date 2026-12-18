@@ -976,6 +976,21 @@ describe("cases from the second round of mutation testing", () => {
     ])
   })
 
+  test("known limit: an import in an inner loop stays apart from the outer variable", () => {
+    // On the inner loop's next round, `set c = c` reads and writes the imported `c`, so Pebble
+    // has one variable here. The walk merges the inner loop's uses and sets into the outer
+    // variable when the outer `set` reaches them, and the import, which only reaches the inner
+    // loop, no longer finds them there: renaming the alias leaves the sets alone.
+    const text =
+      '{% for b in a %}{% set c = 1 %}{% for a in a %}{% set c = c %}{% import "t" as c %}{% endfor %}{% endfor %}'
+    expect(occurrences(text, "c")).toEqual([
+      "def - refs 0,1,2 variable[declaration]",
+      "def - refs 0,1,2 variable[declaration]",
+      "def 0 refs 0,1,2 variable",
+      "def - refs - variable[declaration,readonly]",
+    ])
+  })
+
   test("hover on _context names what it is", () => {
     expect(hover(analyze("{{ _context }}"), 3, spec)?.markdown).toBe(
       "`_context`\n\nBuilt-in variable\n\nthe template's context",

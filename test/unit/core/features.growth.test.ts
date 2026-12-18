@@ -175,6 +175,22 @@ const CASES: [string, () => unknown, () => unknown][] = [
     prepared(build(480), "", (a) => resolveVariables(a.ast, a.model)),
   ]),
   [
+    // Each name's group finds the open loop through the closed ones without walking them again.
+    "the variables of many names used deep inside loops and again outside them, 10 times as deep",
+    ...(
+      [
+        [48, 2000],
+        [480, 20000],
+      ] as const
+    ).map(([d, n]) =>
+      prepared(
+        `${"{% for i in l %}".repeat(d)}${many(n, (k) => `{{ v${k} }}`)}${"{% endfor %}".repeat(d - 1)}${many(n, (k) => `{{ v${k} }}`)}{% endfor %}`,
+        "",
+        (a) => resolveVariables(a.ast, a.model),
+      ),
+    ),
+  ] as [string, () => unknown, () => unknown],
+  [
     "the variables of a macro with many imports",
     ...([200, 2000].map((n) =>
       prepared(

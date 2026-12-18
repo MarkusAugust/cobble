@@ -519,6 +519,12 @@ class ScopeWalk {
   private loopOf(group: Group): Loop | undefined {
     let loop: Loop | null | undefined = group.loop
     while (loop?.closedInto !== undefined) loop = loop.closedInto
+    // Every closed loop on the way now points at the one found, so no chain is walked twice.
+    for (let step: Loop | null | undefined = group.loop; step?.closedInto !== undefined; ) {
+      const next: Loop | null | undefined = step.closedInto
+      step.closedInto = loop ?? null
+      step = next
+    }
     if (loop) group.loop = loop
     return loop ?? undefined
   }
