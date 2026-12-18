@@ -139,6 +139,18 @@ const JAVA: Case[] = [
       'package a;\n@Controller\nclass C {\n  @GetMapping("/a") String a(Model model) {\n    model.addAttribute("a", 1);\n    model.addAttribute("a", "s");\n    model.addAllAttributes(Map.of("a", 2, "b", 3));\n    model.addAllAttributes(Map.of("c", 4));\n    model.addAllAttributes(Map.of("f", 4));\n    Map<String, Object> p = Map.of("d", 5);\n    Map<String, Object> q = Map.of("e", 6);\n    model.addAllAttributes(p);\n    model.addAllAttributes(q);\n    return "a";\n  }\n}',
     views: { a: ["a:Integer", "b:Integer", "c:Integer", "f:Integer", "d:Integer", "e:Integer"] },
   },
+  {
+    name: "a ModelMap made with one attribute and given more",
+    source:
+      'package a;\n@Controller\nclass C {\n  @GetMapping("/p") ModelAndView p(Product printable) {\n    LocalDateTime printedAt = LocalDateTime.now();\n    ModelMap printModel = new ModelMap("printable", printable)\n        .addAttribute("printedAt", printedAt);\n    return new ModelAndView("p", printModel);\n  }\n  @GetMapping("/q") ModelAndView q() { return new ModelAndView("q", new ModelMap("a", 1).addAllAttributes(Map.of("b", 2))); }\n}',
+    views: { p: ["printable:Product", "printedAt:LocalDateTime"], q: ["a:Integer", "b:Integer"] },
+  },
+  {
+    name: "a map filled by double-brace initialisation",
+    source:
+      'package a;\n@Controller\nclass C {\n  @GetMapping("/s") String s(Model model) {\n    Preferences prefs = new Preferences("nb", true);\n    model.addAllAttributes(new HashMap<String, Object>() {{\n      put("preferences", prefs);\n      this.put("count", 1);\n      put(key, "ignored");\n    }});\n    return "s";\n  }\n}',
+    views: { s: ["preferences:Preferences", "count:Integer"] },
+  },
 ]
 
 const KOTLIN: Case[] = [
@@ -236,6 +248,34 @@ const KOTLIN: Case[] = [
       'package a\n@Controller\nclass K {\n  @GetMapping("/a") fun a(model: Model, @ModelAttribute("form") form: Form): String {\n    val m = mutableMapOf("a" to 1)\n    m += m\n    m.putAll(m)\n    model.addAllAttributes(m + m + mapOf("a" to "s"))\n    model.addAttribute("form", 1)\n    call.respondTemplate("v", m + m)\n    call.respondTemplate("v", m)\n    return "a"\n  }\n}',
     views: { v: ["a:Integer"], a: ["form:Form", "a:Integer"] },
     params: ["form"],
+  },
+  {
+    name: "buildMap with put and this[…] =, in Spring and in Ktor",
+    source:
+      'package a\n@Controller\nclass K {\n  @GetMapping("/e") fun e(): ModelAndView {\n    val rooms: List<String> = listOf("Rom 1")\n    val next: Event = Event()\n    val mav = ModelAndView("e")\n    mav.addAllObjects(\n      buildMap<String, Any> {\n        put("rooms", rooms)\n        this["nextEvent"] = next\n      },\n    )\n    return mav\n  }\n}\nfun Route.f(blog: Blog) {\n  get("/") {\n    call.respondTemplate(\n      "feed.peb",\n      buildMap {\n        put("feed", 1)\n        this["site"] = blog\n      },\n    )\n  }\n}',
+    views: {
+      e: ["rooms:List<String>", "nextEvent:Event"],
+      "feed.peb": ["feed:Integer", "site:Blog"],
+    },
+  },
+  {
+    name: "a map filled in apply or also",
+    source: route(
+      '    call.respondTemplate("v", mutableMapOf<String, Any>().apply { put("k", 1); this["j"] = "s" })\n    call.respondTemplate("w", mutableMapOf<String, Any>().also { it.put("x", 1); it["y"] = 2 })',
+    ),
+    views: { v: ["k:Integer", "j:String"], w: ["x:Integer", "y:Integer"] },
+  },
+  {
+    name: "attributes added in apply, with and also blocks",
+    source:
+      'package a\n@Controller\nclass K {\n  @GetMapping("/d") fun d(event: Event, venue: Branch): ModelAndView {\n    return ModelAndView("d").apply {\n      addObject("event", event)\n      addObject("venue", venue)\n    }\n  }\n  @GetMapping("/m") fun m(model: Model): String {\n    model.apply { addAttribute("a", 1) }\n    with(model) { addAttribute("b", "s") }\n    return "m"\n  }\n  @GetMapping("/x") fun x() = ModelAndView("x").also { it.addObject("c", 3) }\n}',
+    views: { d: ["event:Event", "venue:Branch"], m: ["a:Integer", "b:String"], x: ["c:Integer"] },
+  },
+  {
+    name: "Pair(…) as an entry, beside `to` pairs and after a comment",
+    source:
+      'package a\n@Controller\nclass K {\n  @GetMapping("/a") fun a(model: Model, archive: List<Event>): String {\n    model.addAllAttributes(linkedMapOf(Pair("archive", archive)))\n    return "a"\n  }\n}\nfun Route.f(headline: Headline, stats: Stats) {\n  get("/") {\n    call.respond(\n      PebbleContent(\n        "d.peb",\n        mapOf<String, Any>(\n          // the headline goes first\n          "headline" to headline,\n          Pair("stats", stats),\n        ),\n        locale = Locale.ENGLISH,\n      ),\n    )\n  }\n}',
+    views: { a: ["archive:List<Event>"], "d.peb": ["headline:Headline", "stats:Stats"] },
   },
 ]
 

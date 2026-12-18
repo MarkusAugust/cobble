@@ -81,8 +81,10 @@ With `pebble.java.enabled` (default on), the extension reads the sources under
 - **Which code renders which template**, and what it puts in the model:
   - Spring MVC in Java or Kotlin: `@GetMapping` handlers returning a view name, `ModelAndView`,
     `model.addAttribute("user", user)`, `model["user"] = user`, `@ModelAttribute` methods and
-    parameters (named by `value` or `name`, or after their type), `@ControllerAdvice`, and maps
-    given to `model.addAllAttributes(…)`, `mergeAttributes(…)` or `ModelAndView.addAllObjects(…)`.
+    parameters (named by `value` or `name`, or after their type as Spring does, `categoryList`
+    for a `List<Category>`), `@ControllerAdvice`, maps given to `model.addAllAttributes(…)`,
+    `mergeAttributes(…)` or `ModelAndView.addAllObjects(…)`, and in Kotlin
+    `ModelAndView("v").apply { addObject(…) }` and `with(model) { addAttribute(…) }`.
   - Ktor: `call.respond(PebbleContent("x.peb", mapOf("user" to user)))` and `call.respondTemplate(...)`,
     also with named arguments (`template = …`, `model = …`).
   - Javalin: `ctx.render("x.peb", Map.of("user", user))`, in Kotlin also with `filePath = …` and
@@ -92,7 +94,9 @@ With `pebble.java.enabled` (default on), the extension reads the sources under
   `Map.ofEntries(Map.entry(…))`, `Collections.singletonMap(…)`, Guava's `ImmutableMap.of(…)`,
   `new HashMap<>(…)` or `Map.copyOf(…)` around one of those, Kotlin's `mapOf("user" to user)` and
   its relatives, `+`, `.plus(…)`, `.toMap()` and `.toMutableMap()`, and local map variables filled
-  with `put("user", user)`, `putAll(…)`, `map["user"] = user` or `map += "user" to user`.
+  with `put("user", user)`, `putAll(…)`, `map["user"] = user` or `map += "user" to user`, Kotlin's
+  `buildMap { … }`, `.apply { … }` and `Pair("user", user)`, Java's double-brace
+  `new HashMap<>() {{ put(…); }}`, and `new ModelMap("user", user)`.
 - **Types**: getters, record components, Lombok `@Data` fields, Kotlin properties and data
   classes, including collections (`List<Order>` gives the loop variable type `Order`).
 - **Extensions**: classes implementing `Filter`, `Function` or `Test`, their `getArgumentNames()`,
