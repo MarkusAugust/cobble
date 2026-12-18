@@ -95,7 +95,7 @@ class Lexer {
   private pos = 0
   /** The close delimiter of the block being lexed, which an unterminated string stops at. */
   private blockClose = "}}"
-  /** True in a `{% %}` block whose tag isn't built in, where any word may follow a string. */
+  /** True in a `{% %}` block whose tag isn't built in, where any token may follow a string. */
   private customTag = false
   private stringDepth = 0
   /**
@@ -277,7 +277,8 @@ class Lexer {
 
   /**
    * Lexes expression tokens into `out` until the closing delimiter (or the closing `}` of an
-   * interpolation). Returns true when the close was found.
+   * interpolation). Returns true when the close was found, false at the end of the text or the
+   * open delimiter of the next tag or comment.
    */
   private lexExpressionTokens(state: State, out: Token[]): boolean {
     const close = state === "print" ? "printClose" : state === "execute" ? "executeClose" : null
@@ -289,6 +290,12 @@ class Lexer {
     for (;;) {
       this.skipWhitespace()
       if (this.pos >= this.text.length) return false
+      if (this.atOpen()) {
+        // A tag left without its close delimiter ends before the next tag, which keeps the rest
+        // of the file intact. An empty close token marks where it ends.
+        if (close) out.push({ kind: close, value: "", start: this.pos, end: this.pos })
+        return false
+      }
       if (!close && this.text[this.pos] === "}" && curlyDepth === 0) return true
       const token = this.readToken(state === "execute" || curlyDepth === 0 ? close : null)
       const { kind, value: ch, start } = token
@@ -351,10 +358,10 @@ class Lexer {
   /**
    * Lexes a string literal. By Pebble's rules a string ends at the next unescaped quote, may span
    * lines, and may contain `}}` or `%}`, so a missing closing quote swallows every tag after it.
-   * A string outside an interpolation that contains its block's close delimiter is therefore
-   * lexed again and cut just before that delimiter when it never closes, or when what follows
-   * its closing quote isn't the rest of an expression (see `continuesExpression`). A valid
-   * template is never cut.
+   * A string outside an interpolation that contains its block's close delimiter, or the open
+   * delimiter of any tag or comment, is therefore lexed again and cut just before the first of
+   * them when it never closes, or when what follows its closing quote isn't the rest of an
+   * expression (see `continuesExpression`). A valid template is never cut.
    *
    * Each string is scanned at most twice, and the second scans have a budget (see `wasted`).
    * What a scan learns is remembered for the quotes it passed, so a later string opening at one
@@ -372,7 +379,7 @@ class Lexer {
     }
     const diagnostics = this.diagnostics.length
     const scanned = this.scanString(quote, false)
-    if (!scanned.sawClose) return scanned.token
+    if (!scanned.sawBoundary) return scanned.token
     if (!scanned.token.unterminated) {
       if (this.continuesExpression()) return scanned.token
       for (const q of scanned.escapedQuotes) this.cutAfterClose[quote].set(q, this.blockClose)
@@ -385,18 +392,19 @@ class Lexer {
 
   /**
    * Scans a string from its opening quote. With `cut`, a string outside an interpolation ends
-   * before the first close delimiter of its block (and the delimiter's trim marker).
+   * before the first close delimiter of its block (and the delimiter's trim marker) or open
+   * delimiter of a tag or comment.
    */
   private scanString(
     quote: '"' | "'",
     cut: boolean,
-  ): { token: Token; sawClose: boolean; escapedQuotes: number[] } {
+  ): { token: Token; sawBoundary: boolean; escapedQuotes: number[] } {
     const start = this.pos
     this.pos += 1
     const parts: StringPart[] = []
     let textStart = this.pos
     let raw = ""
-    let sawClose = false
+    let sawBoundary = false
     /** Quotes this string skipped as escapes: a string opening at one ends where this one does. */
     const escapedQuotes: number[] = []
     const flushText = () => {
@@ -429,11 +437,11 @@ class Lexer {
       if (ch === quote) {
         flushText()
         this.pos += 1
-        return { token: token(false), sawClose, escapedQuotes }
+        return { token: token(false), sawBoundary, escapedQuotes }
       }
-      if (this.stringDepth === 0 && this.atBlockClose()) {
+      if (this.stringDepth === 0 && (this.atBlockClose() || this.atOpen())) {
         if (cut) break
-        sawClose = true
+        sawBoundary = true
       }
       if (quote === '"' && ch === "#" && this.text[this.pos + 1] === "{") {
         if (this.stringDepth < MAX_NESTING_DEPTH) {
@@ -463,7 +471,20 @@ class Lexer {
     }
     flushText()
     this.error("E001", `Unterminated string: expected ${quote}`, start, start + 1)
-    return { token: token(true), sawClose, escapedQuotes }
+    return { token: token(true), sawBoundary, escapedQuotes }
+  }
+
+  /**
+   * True at `{{`, `{%` or `{#`. Outside a string no expression has one, except a map whose first
+   * key is a map written without a space, like `{{"a": 1}: 2}`, so it starts the next tag. In a
+   * run like `{{%` or `{{{`, the tag starts at the last delimiter, after a brace being typed.
+   */
+  private atOpen(): boolean {
+    if (this.text[this.pos] !== "{") return false
+    const next = this.text[this.pos + 1]
+    if (next === "%" || next === "#") return true
+    const after = this.text[this.pos + 2]
+    return next === "{" && after !== "{" && after !== "%" && after !== "#"
   }
 
   /** True at the block's close delimiter, or at the trim marker in front of it. */
@@ -476,12 +497,12 @@ class Lexer {
    * True when the text after a string's closing quote reads as the rest of an expression up to
    * the block's close delimiter, like `, "b") | upper }}`, or as one being typed, like `| }}`.
    * HTML after a stray quote hardly ever does: in `{{ "a }}<a href="/x">…`, the string that
-   * opens after `/x` either never closes or is followed by a word. Strings in the rest follow
-   * Pebble's rules. A rest that doesn't read as an expression counts against the budget. One
+   * opens after `/x` either never closes or is followed by a word. In a custom tag any tokens
+   * may follow, but in no tag may another tag start first. Strings in the rest follow Pebble's
+   * rules. A rest that doesn't read as an expression counts against the budget. One
    * that does is read once more, by the lexer, and then never again (see `acceptedUntil`).
    */
   private continuesExpression(): boolean {
-    if (this.customTag) return true
     const from = this.pos
     const diagnostics = this.diagnostics.length
     this.stringDepth++
@@ -497,7 +518,8 @@ class Lexer {
   /**
    * Reads tokens after an operand until the close delimiter. Brackets closed without being
    * opened here belong to the expression around the string, as in `f("a }}", b) }}`. The tag
-   * may end anywhere, also inside a bracket opened here, as while typing `f(a, }}`.
+   * may end anywhere, also inside a bracket opened here, as while typing `f(a, }}`, but another
+   * tag may not start before it.
    */
   private readsAsExpressionTail(): boolean {
     const close = this.blockClose === "}}" ? "printClose" : "executeClose"
@@ -512,6 +534,7 @@ class Lexer {
       if (this.pos >= this.text.length) return false
       const ch = this.text[this.pos]
       if ((ch === '"' || ch === "'") && this.reachesEnd[ch].has(this.pos)) return false
+      if (this.atOpen()) return false
       const inMap = close === "printClose" && brackets.at(-1) === "{"
       const token = this.readToken(inMap ? null : close)
       const before = previous
@@ -521,6 +544,8 @@ class Lexer {
       const { kind, value } = token
       // The tag may end anywhere a half-typed expression could, as in `| }}` or `f(a, }}`.
       if (kind === close) return true
+      // A custom tag may take any tokens, as long as its own delimiter comes before another tag.
+      if (this.customTag) continue
       if (expect === "name") {
         // `x.contains(y)` calls a method whose name is a word operator; `list.0` is an index.
         if (kind === "name" || (kind === "operator" && WORD.test(value))) afterName = true

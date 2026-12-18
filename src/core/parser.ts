@@ -159,8 +159,14 @@ class Parser {
         case "executeOpen": {
           const nameToken = this.peek()
           const name = nameToken.kind === "name" ? nameToken.value : ""
-          if (stops.includes(name)) return { nodes, stopped: name }
           const closes = closesTag.get(name)
+          // A tag still being typed, without its `%}`, neither opens nor closes a block, so the
+          // tags after it keep their structure.
+          if ((closes || tagByName.get(name)?.block) && !this.tagIsClosed()) {
+            nodes.push(this.parseUnknownStatement(false))
+            break
+          }
+          if (stops.includes(name)) return { nodes, stopped: name }
           if (closes) {
             const innermost = openStack[openStack.length - 1]
             const closesOuter = openStack.slice(0, -1).some((open) => closes.includes(open))
@@ -218,8 +224,9 @@ class Parser {
    */
   private recover(e: unknown, expr: ast.Expr | null): ast.Expr {
     if (!(e instanceof ParseError)) throw e
+    // At the end of the text, or of a tag that ends before the next one, the range is empty.
     const r =
-      e.token.kind === "eof"
+      e.token.start === e.token.end
         ? range(e.token.start, e.token.start)
         : this.isCloseOrEof(e.token)
           ? range(e.token.start, e.token.start + 1)
@@ -227,6 +234,14 @@ class Parser {
     // The lexer has already reported an unexpected character.
     if (e.token.kind !== "unknown") this.error(e.code, e.message, r)
     return expr ?? { type: "Error", range: r }
+  }
+
+  /** True when the tag starting at the current token ends with its close delimiter. */
+  private tagIsClosed(): boolean {
+    let i = this.i + 1
+    while (!this.isCloseOrEof(this.tokens[i])) i++
+    const close = this.tokens[i]
+    return close.kind === "executeClose" && close.value !== ""
   }
 
   /** Consumes tokens up to and including the closing delimiter; returns the end offset. */

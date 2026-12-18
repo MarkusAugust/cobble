@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import type { ParseResult, Token } from "../../../src/core"
+import { ast, type ParseResult, parse, type Token } from "../../../src/core"
 
 const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff
 const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff
@@ -139,4 +139,35 @@ export function checkParse(text: string, result: ParseResult) {
   ).toEqual([])
   expect(result.ast.range).toEqual({ start: 0, end: text.length })
   checkNode(text, result.ast, null, "Template")
+}
+
+/** Every node at or after `from`, with its nesting depth and its offsets from `from`. */
+export function nodesFrom(nodes: ast.Node[], from: number): string[] {
+  const out: string[] = []
+  ast.walk(nodes, (node, parents) => {
+    if (node.type !== "Text" && node.range.start >= from)
+      out.push(`${node.type}@${parents.length} ${node.range.start - from}-${node.range.end - from}`)
+  })
+  return out
+}
+
+/**
+ * Checks a half-typed tag, `fragment` inserted at `offset` of a valid template. It may take in
+ * the text up to the next Pebble delimiter or the end of its line, whichever comes later. Every
+ * diagnostic stays in that zone, and the tags after it keep their nesting and offsets.
+ */
+export function checkHalfTyped(template: string, offset: number, fragment: string) {
+  const text = template.slice(0, offset) + fragment + template.slice(offset)
+  const result = parse(text, { customTags: ["mytag"] })
+  checkParse(text, result)
+  const nextTag = template.slice(offset).search(/\{[{%#]/)
+  const lineEnd = template.slice(offset).search(/\r|\n/)
+  const zone =
+    offset + Math.max(nextTag === -1 ? template.length : nextTag, lineEnd === -1 ? 0 : lineEnd)
+  const zoneEnd = zone + fragment.length
+  const outside = result.diagnostics.filter((d) => d.start < offset || d.start > zoneEnd)
+  expect(outside, JSON.stringify(text)).toEqual([])
+  expect(nodesFrom(result.ast.body, zoneEnd), JSON.stringify(text)).toEqual(
+    nodesFrom(parse(template, { customTags: ["mytag"] }).ast.body, zone),
+  )
 }

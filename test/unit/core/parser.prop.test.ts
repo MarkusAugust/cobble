@@ -16,7 +16,7 @@ import {
 } from "../../../src/core"
 import { anyTemplate, mergeText, validTemplate } from "../arbitraries/pebble"
 import { fc } from "../property"
-import { checkParse } from "./invariants"
+import { checkHalfTyped, checkParse } from "./invariants"
 
 const spec = buildSpec()
 
@@ -166,61 +166,62 @@ describe("unterminated strings", () => {
   })
 })
 
+/** Attribute values as real templates have them, in either kind of quote. */
+const attributeValue = fc.constantFrom(
+  "/x",
+  "/a/b.html",
+  "/",
+  ".",
+  "?page=2",
+  "#top",
+  "https://example.com/p?a=1&b=2",
+  "/search?q=x&amp;page=2",
+  "x-y z",
+  "main",
+  "",
+  "42",
+  "-1",
+  "color: red; margin: 0",
+  "$count = $count + 1",
+  "@click",
+  "a > b",
+  "{{ url }}",
+  "/u/{{ user.id }}",
+  "{{ a }} {{ b }}",
+)
+const attribute = fc
+  .tuple(
+    fc.constantFrom("href", "class", "id", "style", "src", "alt", "action", "title", "value"),
+    fc.constantFrom("", "data-", "data-on-"),
+    attributeValue,
+    fc.constantFrom('"', '"', "'"),
+  )
+  .map(([n, prefix, v, q]) => `${prefix}${n}=${q}${v}${q}`)
+const element = fc
+  .tuple(
+    fc.constantFrom("a", "div", "p", "img", "input", "button", "span"),
+    fc.array(attribute, { maxLength: 3 }),
+    fc.boolean(),
+  )
+  .map(([n, attrs, close]) => `<${[n, ...attrs].join(" ")}>${close ? `</${n}>` : ""}`)
+const htmlText = fc.constantFrom(
+  "Hello",
+  "Don't stop",
+  "it's",
+  "5 > 3",
+  "a/b",
+  "\n",
+  "\n  ",
+  '"quoted"',
+  "'quoted'",
+  "{{ user.name }}",
+  "{{ 'x' }}",
+  '{{ "y" | upper }}',
+  "{% if a %}x{% endif %}",
+)
+const html = fc.array(fc.oneof(element, htmlText), { maxLength: 6 }).map((parts) => parts.join(""))
+
 describe("unterminated strings before HTML", () => {
-  /** Attribute values as real templates have them, in either kind of quote. */
-  const value = fc.constantFrom(
-    "/x",
-    "/a/b.html",
-    "/",
-    ".",
-    "?page=2",
-    "#top",
-    "https://example.com/p?a=1&b=2",
-    "/search?q=x&amp;page=2",
-    "x-y z",
-    "main",
-    "",
-    "42",
-    "-1",
-    "color: red; margin: 0",
-    "$count = $count + 1",
-    "@click",
-    "a > b",
-    "{{ url }}",
-    "/u/{{ user.id }}",
-    "{{ a }} {{ b }}",
-  )
-  const attribute = fc
-    .tuple(
-      fc.constantFrom("href", "class", "id", "style", "src", "alt", "action", "title", "value"),
-      fc.constantFrom("", "data-", "data-on-"),
-      value,
-      fc.constantFrom('"', '"', "'"),
-    )
-    .map(([n, prefix, v, q]) => `${prefix}${n}=${q}${v}${q}`)
-  const element = fc
-    .tuple(
-      fc.constantFrom("a", "div", "p", "img", "input", "button", "span"),
-      fc.array(attribute, { maxLength: 3 }),
-      fc.boolean(),
-    )
-    .map(([n, attrs, close]) => `<${[n, ...attrs].join(" ")}>${close ? `</${n}>` : ""}`)
-  const text = fc.constantFrom(
-    "Hello",
-    "Don't stop",
-    "it's",
-    "5 > 3",
-    "a/b",
-    "\n",
-    "\n  ",
-    '"quoted"',
-    "'quoted'",
-    "{{ user.name }}",
-    "{{ 'x' }}",
-    '{{ "y" | upper }}',
-    "{% if a %}x{% endif %}",
-  )
-  const html = fc.array(fc.oneof(element, text), { maxLength: 6 }).map((parts) => parts.join(""))
   const head = fc.constantFrom(
     '<p>{{ "abc }}',
     "<p>{{ 'abc }}",
@@ -241,6 +242,74 @@ describe("unterminated strings before HTML", () => {
         expect(r.diagnostics.filter((d) => d.start >= h.length)).toEqual([])
         expect(r.diagnostics.map((d) => d.code)).toContain("E001")
         expect(shape(r.ast.body, h.length)).toEqual(shape(parse(rest).ast.body, 0))
+      }),
+    )
+  })
+})
+
+describe("half-typed tags in HTML templates", () => {
+  /**
+   * A realistic template as a list of pieces, so that a fragment can be inserted between any two:
+   * HTML, prints, comments, valid strings that contain delimiters, and nested blocks.
+   */
+  const { pieces } = fc.letrec<{ pieces: string[] }>((tie) => {
+    const inner = tie("pieces")
+    const wrap = (open: string, close: string) => inner.map((p) => [open, ...p, close])
+    return {
+      pieces: fc
+        .array(
+          fc.oneof(
+            { depthSize: "small", maxDepth: 3, depthIdentifier: "pieces" },
+            element.map((e) => [e]),
+            htmlText.map((t) => [t]),
+            fc
+              .constantFrom(
+                "{{ user.name | upper }}",
+                '{{ "a }} b" ~ x }}',
+                "{{ ['{{ a }}', '{% b %}'] | join }}",
+                '{% set title = "Hi {{name}}" %}',
+                '{% include "footer.peb" with {"k": 1} %}',
+                "{# a note with {{ x }} #}",
+                '{% mytag "q %}" foo %}',
+                "\n",
+              )
+              .map((t) => [t]),
+            wrap("{% if a %}", "{% endif %}"),
+            wrap("{% for i in items %}", "{% endfor %}"),
+            fc.nat(99).chain((n) => wrap(`{% block b${n} %}`, "{% endblock %}")),
+            wrap("{% macro m(x) %}", "{% endmacro %}"),
+          ),
+          { maxLength: 5 },
+        )
+        .map((parts) => parts.flat()),
+    }
+  })
+  const fragment = fc.constantFrom(
+    "{{",
+    "{{ ",
+    "{%",
+    "{%- ",
+    "{{ x.",
+    "{{ x | ",
+    '{{ f("',
+    "{{ f('",
+    '{{ user.email | lower | default("',
+    '{{ "',
+    "{% if a",
+    '{% include "x',
+    "{% for i in",
+    "{% endif",
+    "{% block c",
+    "{% set x = {",
+  )
+
+  test("diagnostics stay near the edit and the tags after it keep their structure", () => {
+    fc.assert(
+      fc.property(pieces, fc.nat(), fragment, (parts, at, f) => {
+        const template = parts.join("")
+        fc.pre(parse(template, { customTags: ["mytag"] }).diagnostics.length === 0)
+        const offset = parts.slice(0, at % (parts.length + 1)).join("").length
+        checkHalfTyped(template, offset, f)
       }),
     )
   })
@@ -267,7 +336,7 @@ const NESTINGS = [
 ].map((n) => ({ ...n, wrap: (s: string) => `{{ ${s} }}`, valid: true }))
 
 const TAG_NESTINGS = [
-  { open: "{{ ", close: "", wrap: (s: string) => s, valid: false },
+  { open: "{ ", close: "", wrap: (s: string) => `{{ ${s}`, valid: false },
   { open: "{% if a %}", close: "{% endif %}", wrap: (s: string) => s, valid: true },
   { open: "{% for i in a %}", close: "{% endfor %}", wrap: (s: string) => s, valid: true },
   { open: "{% block b %}", close: "{% endblock %}", wrap: (s: string) => s, valid: true },

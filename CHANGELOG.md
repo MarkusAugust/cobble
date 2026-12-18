@@ -41,13 +41,17 @@ picks up changed custom tags and new workspace folders straight away.
     Javalin's `ctx.render(filePath = "index.peb", model = …)`.
 
 ### Fixed
-- A string whose closing quote is missing no longer swallows the rest of the file. If it runs
-  past the tag's `}}` or `%}` and either never closes or is followed by text that doesn't read
-  as the rest of an expression up to that delimiter, it ends at the delimiter, so the tags after
-  it keep their highlighting, completion and diagnostics. This covers HTML after a stray quote,
-  as in `<p>{{ "abc }}</p><a href="/x">`. Valid strings that contain `}}` or `%}`, also while
-  the rest of their tag is half typed, as in `{{ "}}" | }}`, and strings in custom tags, are not
-  affected.
+- A tag or string left open while typing no longer swallows the rest of the file. A tag whose
+  `}}` or `%}` is missing, like `{{ user.` or `{% if a`, ends before the next `{{`, `{%` or
+  `{#`, and neither opens nor closes a block. A string whose closing quote is missing ends at its
+  tag's `}}` or `%}`, or before the next tag, when it never closes or when the text after its
+  closing quote doesn't read as the rest of an expression, as with the HTML in
+  `<p>{{ "abc }}</p><a href="/x">`. The tags after it keep their highlighting, completion,
+  symbols, folding and diagnostics. Valid templates parse as before, also strings that contain
+  `}}`, `{{` or `{%` while the rest of their tag is half typed, as in `{{ "}}" | }}`. The one
+  exception is a map whose first key is a map written without a space, like `{{"a": 1}: 2}`,
+  which now needs one: `{ {"a": 1}: 2}`.
+- An `{% if %}` without its `{% endif %}` no longer folds its branches to the end of the file.
 - Very deep nesting, such as thousands of `(` or `{% if %}` tags, no longer overflows the stack
   in the language server and leaves the file without any features.
 - An emoji or other character outside the Basic Multilingual Plane in an expression is reported
