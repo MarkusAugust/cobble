@@ -49,6 +49,12 @@ const SHAPES: Record<string, (n: number) => string> = {
     java(`    model.addAllAttributes(Map.of("k", ${"a<b, ".repeat(n)}c));\n`),
   "many handlers with a map each": (n) =>
     `package a;\n@Controller\nclass C {\n${numbered(n, (i) => `  @GetMapping("/${i}") ModelAndView h${i}() { return new ModelAndView("v${i}", Map.of("k", ${i})); }\n`)}}`,
+  "many maps added together": (n) =>
+    kotlin(
+      `    model.addAllAttributes(${numbered(n, (i) => `mapOf("a${i}" to ${i}) + ("b${i}" to 1) + `)}m)\n`,
+    ),
+  "a long chain of calls that keep a map's keys": (n) =>
+    kotlin(`    model.addAllAttributes(mapOf("a" to 1)${".toMutableMap().plus(m)".repeat(n)})\n`),
   "many Kotlin pairs after comments": (n) =>
     kotlin(
       `    model.addAllAttributes(mapOf(${numbered(n, (i) => `/* c */ "a${i}" to ${i}, `)}"z" to 0))\n`,
@@ -66,9 +72,13 @@ function fastest(text: string): number {
   return best
 }
 
+/**
+ * Doubles the base size until it takes long enough to measure reliably on a busy machine: a few
+ * milliseconds are mostly noise there.
+ */
 function baseSize(build: (n: number) => string): number {
   let n = 100
-  while (n < 100_000 && fastest(build(n)) < 2) n *= 2
+  while (n < 200_000 && fastest(build(n)) < 10) n *= 2
   return n
 }
 
@@ -76,7 +86,11 @@ describe("model attribute search time growth", () => {
   for (const [shape, build] of Object.entries(SHAPES)) {
     test(`${shape}: 10 times the input takes at most ${MAX_RATIO} times as long`, () => {
       const n = baseSize(build)
-      expect(fastest(build(n * 10)) / fastest(build(n))).toBeLessThan(MAX_RATIO)
-    })
+      // A busy machine can slow one measurement down; quadratic growth fails every time.
+      let ratio = Number.POSITIVE_INFINITY
+      for (let attempt = 0; attempt < 3 && ratio >= MAX_RATIO; attempt++)
+        ratio = Math.min(ratio, fastest(build(n * 10)) / fastest(build(n)))
+      expect(ratio).toBeLessThan(MAX_RATIO)
+    }, 60_000)
   }
 })

@@ -417,7 +417,8 @@ export class JavaModel {
       const argsEnd = closingParen(masked, argsStart - 1)
       if (argsEnd === -1) continue
       const args = splitArgs(masked, argsStart, argsEnd)
-      // Ktor's are Kotlin functions, which may name their arguments: `template = "x"`.
+      // Ktor's and Javalin's are Kotlin functions, which may name their arguments:
+      // `template = "x"` in Ktor, `filePath = "x"` in Javalin.
       const byName = new Map<string, Arg>()
       args.forEach((arg, i) => {
         const named = kotlin
@@ -426,7 +427,7 @@ export class JavaModel {
         if (named) byName.set(named[1], { start: arg.start + named[0].length, end: arg.end })
         else if (i < 2) byName.set(i === 0 ? "template" : "model", arg)
       })
-      const template = byName.get("template")
+      const template = byName.get("template") ?? byName.get("filePath")
       const name = template && stringAt(code, template)
       if (m[1] === "getTemplate") {
         if (name !== undefined) pendingTemplate = name
@@ -455,56 +456,140 @@ export class JavaModel {
   }
 
   /**
-   * Entries of an inline map literal, or of a local map variable initialised and mutated in the
-   * method, for the expression between `start` and `end` in the method body. Each entry's `at` is
-   * where its key starts there, inside the quotes.
+   * Entries of the map built by the expression between `start` and `end` in the method body: a
+   * map literal, a copy of one, a local map variable initialised and mutated in the method, or a
+   * sum of those, as in `mapOf(…) + extra`. A call after the map that keeps its keys, such as
+   * `.toMutableMap()`, is followed; after any other call the result may not be a map at all, so
+   * it gives nothing. Each entry's `at` is where its key starts in the body, inside the quotes.
    */
   private mapEntries(method: JavaMethod, start: number, end: number, depth = 0): MapEntry[] {
     if (depth > 3) return []
-    const cls = this.ownerOf(method)
-    const body = this.body(method)
-    const { masked, code } = body
+    const { masked } = this.body(method)
     const arg = trimArg(masked, { start, end })
     if (arg.start >= arg.end) return []
-    const out: MapEntry[] = []
-    const typeOf = (value: Arg) => this.typeAt(code, value, cls, method)
-    const keyAt = (key: Arg) => stringAt(code, key)
-    const push = (key: Arg, value: Arg) => {
-      const name = keyAt(key)
-      if (name !== undefined) out.push({ name, type: typeOf(value), at: key.start + 1 })
-    }
+    const operands = splitArgs(masked, arg.start, arg.end, "+")
+    if (operands.length > 1)
+      return operands.flatMap((o) => this.mapOrPairEntries(method, o, depth + 1))
+    let entries: MapEntry[]
+    let next: number
     MAP_FACTORY.lastIndex = arg.start
     const factory = MAP_FACTORY.exec(masked)
-    if (factory) {
-      const open = arg.start + factory[0].length - 1
-      // The literal ends with the `)` that closes the arguments.
-      if (closingParen(masked, open) !== arg.end - 1) return []
-      const parts = splitArgs(masked, open + 1, arg.end - 1)
-      if (factory[1] === "ofEntries") {
-        for (const p of parts) {
-          MAP_ENTRY.lastIndex = p.start
-          const entry = MAP_ENTRY.exec(masked)
-          if (!entry) continue
-          const entryOpen = p.start + entry[0].length - 1
-          if (closingParen(masked, entryOpen) !== p.end - 1) continue
-          const [key, value, ...rest] = splitArgs(masked, entryOpen + 1, p.end - 1)
-          if (value && rest.length === 0) push(key, value)
-        }
-      } else if (parts.some((p) => /\bto\b/.test(masked.slice(p.start, p.end)))) {
-        for (const p of parts) {
-          const pair = /^("[^"]*")(\s+to\s+)[\s\S]/.exec(code.slice(p.start, p.end))
-          if (pair) {
-            const keyEnd = p.start + pair[1].length
-            push({ start: p.start, end: keyEnd }, { start: keyEnd + pair[2].length, end: p.end })
-          }
-        }
-      } else {
-        for (let i = 0; i + 1 < parts.length; i += 2) push(parts[i], parts[i + 1])
+    MAP_COPY.lastIndex = arg.start
+    const copy = factory ? null : MAP_COPY.exec(masked)
+    NAME_AT.lastIndex = arg.start
+    const name = factory || copy || masked[arg.start] === "(" ? null : NAME_AT.exec(masked)
+    if (factory || copy || !name) {
+      const open = factory
+        ? arg.start + factory[0].length - 1
+        : copy
+          ? arg.start + copy[0].length - 1
+          : arg.start
+      if (masked[open] !== "(") return []
+      const close = closingParen(masked, open)
+      if (close === -1 || close >= arg.end) return []
+      if (factory) entries = this.factoryEntries(method, factory[1], open, close)
+      else if (copy) {
+        const args = splitArgs(masked, open + 1, close)
+        entries =
+          args.length === 1 ? this.mapEntries(method, args[0].start, args[0].end, depth + 1) : []
+      } else entries = this.mapEntries(method, open + 1, close, depth + 1)
+      next = close + 1
+    } else {
+      entries = this.localMapEntries(method, name[0], depth)
+      next = arg.start + name[0].length
+    }
+    while (next < arg.end) {
+      MAP_KEEP.lastIndex = next
+      const keep = MAP_KEEP.exec(masked)
+      if (keep) {
+        next += keep[0].length
+        continue
+      }
+      MAP_PLUS.lastIndex = next
+      const plus = MAP_PLUS.exec(masked)
+      if (!plus) return []
+      const open = next + plus[0].length - 1
+      const close = closingParen(masked, open)
+      if (close === -1 || close >= arg.end) return []
+      entries = [
+        ...entries,
+        ...this.mapOrPairEntries(method, { start: open + 1, end: close }, depth + 1),
+      ]
+      next = close + 1
+    }
+    return entries
+  }
+
+  /** Entries of a map, or the one entry of a Kotlin pair such as `"k" to v` added to a map. */
+  private mapOrPairEntries(method: JavaMethod, arg: Arg, depth: number): MapEntry[] {
+    if (this.kotlinMethods.has(method)) {
+      const { masked } = this.body(method)
+      let { start, end } = trimArg(masked, arg)
+      // A pair in brackets: `m + ("k" to v)`.
+      while (masked[start] === "(" && closingParen(masked, start) === end - 1)
+        ({ start, end } = trimArg(masked, { start: start + 1, end: end - 1 }))
+      const pair = this.pairEntry(method, { start, end })
+      if (pair) return [pair]
+    }
+    return this.mapEntries(method, arg.start, arg.end, depth)
+  }
+
+  /** The entry of a Kotlin pair `"k" to v` that makes up `arg`, if it is one. */
+  private pairEntry(method: JavaMethod, arg: Arg): MapEntry | undefined {
+    const { code } = this.body(method)
+    const pair = /^("[^"]*")(\s+to\s+)[\s\S]/.exec(code.slice(arg.start, arg.end))
+    if (!pair) return undefined
+    const valueStart = arg.start + pair[1].length + pair[2].length
+    return {
+      name: pair[1].slice(1, -1),
+      type: this.typeAt(code, { start: valueStart, end: arg.end }, this.ownerOf(method), method),
+      at: arg.start + 1,
+    }
+  }
+
+  /** Entries of the map factory whose arguments are between `open` and `close`. */
+  private factoryEntries(
+    method: JavaMethod,
+    kind: string | undefined,
+    open: number,
+    close: number,
+  ): MapEntry[] {
+    const cls = this.ownerOf(method)
+    const { masked, code } = this.body(method)
+    const out: MapEntry[] = []
+    const push = (key: Arg, value: Arg) => {
+      const name = stringAt(code, key)
+      if (name !== undefined)
+        out.push({ name, type: this.typeAt(code, value, cls, method), at: key.start + 1 })
+    }
+    const parts = splitArgs(masked, open + 1, close)
+    if (kind === "ofEntries") {
+      for (const p of parts) {
+        MAP_ENTRY.lastIndex = p.start
+        const entry = MAP_ENTRY.exec(masked)
+        if (!entry) continue
+        const entryOpen = p.start + entry[0].length - 1
+        if (closingParen(masked, entryOpen) !== p.end - 1) continue
+        const [key, value, ...rest] = splitArgs(masked, entryOpen + 1, p.end - 1)
+        if (value && rest.length === 0) push(key, value)
       }
       return out
     }
-    const name = masked.slice(arg.start, arg.end)
-    if (!/^[\p{L}_$][\p{L}\p{N}\p{M}_$]*$/u.test(name)) return out
+    // Kotlin's `"k" to v` pairs; Java has no `to`, so there a name or string `to` is plain.
+    const pairs = this.kotlinMethods.has(method) ? parts.map((p) => this.pairEntry(method, p)) : []
+    if (pairs.some((p) => p)) {
+      for (const pair of pairs) if (pair) out.push(pair)
+      return out
+    }
+    for (let i = 0; i + 1 < parts.length; i += 2) push(parts[i], parts[i + 1])
+    return out
+  }
+
+  /** Entries of the local map variable `name`: its initializer, and what is put into it. */
+  private localMapEntries(method: JavaMethod, name: string, depth: number): MapEntry[] {
+    const cls = this.ownerOf(method)
+    const body = this.body(method)
+    const { masked, code } = body
     const key = `${depth}:${name}`
     const known = body.maps.get(key)
     if (known) return known
@@ -532,7 +617,7 @@ export class JavaModel {
         const from = after + index[0].length
         indexed.push({
           name: method.body.slice(q, q + index[1].length),
-          type: typeOf({ start: from, end: statementEnd(masked, from) }),
+          type: this.typeAt(code, { start: from, end: statementEnd(masked, from) }, cls, method),
           at: q,
         })
         continue
@@ -544,8 +629,9 @@ export class JavaModel {
         const argsEnd = closingParen(masked, argsStart - 1)
         if (argsEnd === -1) continue
         const [k, v] = splitArgs(masked, argsStart, argsEnd)
-        const name = k ? keyAt(k) : undefined
-        if (name !== undefined && v) puts.push({ name, type: typeOf(v), at: k.start + 1 })
+        const name = k ? stringAt(code, k) : undefined
+        if (name !== undefined && v)
+          puts.push({ name, type: this.typeAt(code, v, cls, method), at: k.start + 1 })
       }
     }
     const entries = [...inits, ...indexed, ...puts]
@@ -762,17 +848,20 @@ export class JavaModel {
     depth: number,
   ): JavaType | undefined {
     const masked = this.mask(method)
+    // A name may hold `$`, which a pattern reads as the end of the line.
+    const pattern = name.replaceAll("$", "\\$")
     // Kotlin: val name: Type = … / val name = expr
-    const kt = new RegExp(`\\b(?:val|var)\\s+${name}\\s*(?::\\s*([^=\\n]+?))?\\s*=\\s*`, "u").exec(
-      masked,
-    )
+    const kt = new RegExp(
+      `\\b(?:val|var)\\s+${pattern}\\s*(?::\\s*([^=\\n]+?))?\\s*=\\s*`,
+      "u",
+    ).exec(masked)
     if (kt) {
       if (kt[1]) return parseType(kt[1].replace(/\?/g, "").trim())
       const end = statementEnd(masked, kt.index + kt[0].length)
       return this.inferType(method.body.slice(kt.index + kt[0].length, end), cls, method, depth + 1)
     }
     const re = new RegExp(
-      `(?:^|[;{}(\\s])(?:final\\s+)?([\\p{L}_$][\\p{L}\\p{N}\\p{M}_$<>,.\\[\\] ?]*?)\\s+${name}\\s*(=|:|;)`,
+      `(?:^|[;{}(\\s])(?:final\\s+)?([\\p{L}_$][\\p{L}\\p{N}\\p{M}_$<>,.\\[\\] ?]*?)\\s+${pattern}\\s*(=|:|;)`,
       "gu",
     )
     for (const m of masked.matchAll(re)) {
@@ -917,7 +1006,7 @@ interface MapEntry {
 }
 
 /** A piece of a method body, from `start` up to `end`. */
-interface Arg {
+export interface Arg {
   start: number
   end: number
 }
@@ -934,6 +1023,20 @@ const MAP_FACTORY = new RegExp(
   String.raw`(?:(?:java\.util\.)?(?:Map|ImmutableMap)\s*\.\s*(?:${TYPE_ARGS}\s*)?(of|ofEntries)|(?:Collections\s*\.\s*(?:${TYPE_ARGS}\s*)?)?singletonMap|(?:mapOf|mutableMapOf|hashMapOf|linkedMapOf|sortedMapOf)\s*(?:${TYPE_ARGS}\s*)?|model)\s*\(`,
   "y",
 )
+/**
+ * The start of a copy of a map, up to its `(`: `new HashMap<>(`, Kotlin's `HashMap(`,
+ * `Map.copyOf(` and Guava's `ImmutableMap.copyOf(`.
+ */
+const MAP_COPY = new RegExp(
+  String.raw`(?:new\s+)?(?:java\.util\.)?(?:HashMap|LinkedHashMap|TreeMap|ConcurrentHashMap)\s*(?:${TYPE_ARGS}\s*)?\(|(?:java\.util\.)?(?:Map|ImmutableMap)\s*\.\s*copyOf\s*\(`,
+  "y",
+)
+/** After a map: a call that gives a map with the same keys, such as `.toMutableMap()`. */
+const MAP_KEEP = /\s*\??\.\s*(?:toMap|toMutableMap|toSortedMap)\s*\(\s*\)/y
+/** After a map: Kotlin's `.plus(`, which adds the keys of its argument. */
+const MAP_PLUS = /\s*\??\.\s*plus\s*\(/y
+/** A name at a position. */
+const NAME_AT = /[\p{L}_$][\p{L}\p{N}\p{M}_$]*/uy
 /** `Map.entry(` or a statically imported `entry(`. */
 const MAP_ENTRY = /(?:(?:java\.util\.)?Map\s*\.\s*)?entry\s*\(/y
 /** After a local map's name: its initializer, as in `m = …` or `m: Map<String, Any> = …`. */
@@ -975,11 +1078,11 @@ function trimArg(masked: string, arg: Arg): Arg {
 
 /**
  * The arguments between `from` and `to` in a masked body, split at the commas outside brackets
- * and trimmed of whitespace and comments. Commas in strings and comments are masked away; those
+ * (or at `separator`, such as the `+` between operands) and trimmed of whitespace and comments. Commas in strings and comments are masked away; those
  * in type arguments such as `new HashMap<String, Object>()` don't split, while a `<` or `>`
  * used as an operator, as in `a < b` or `x -> x`, doesn't count as a bracket.
  */
-function splitArgs(masked: string, from: number, to: number): Arg[] {
+export function splitArgs(masked: string, from: number, to: number, separator = ","): Arg[] {
   const out: Arg[] = []
   let depth = 0
   let start = from
@@ -988,7 +1091,7 @@ function splitArgs(masked: string, from: number, to: number): Arg[] {
     if (ch === "(" || ch === "[" || ch === "{") depth++
     else if (ch === ")" || ch === "]" || ch === "}") depth--
     else if (ch === "<") i = typeArgumentsEnd(masked, i, to)
-    else if (ch === "," && depth === 0) {
+    else if (ch === separator && depth === 0) {
       const arg = trimArg(masked, { start, end: i })
       if (arg.start < arg.end) out.push(arg)
       start = i + 1

@@ -1,7 +1,15 @@
 import { describe, expect, test } from "bun:test"
 import { readdirSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
-import { type JavaFile, JavaModel, parseJava, parseKotlin, parseType } from "../../../src/core"
+import {
+  type JavaFile,
+  JavaModel,
+  maskJava,
+  parseJava,
+  parseKotlin,
+  parseType,
+  splitArgs,
+} from "../../../src/core"
 import { matchBrackets, tokenizeJava } from "../../../src/core/java/tokens"
 
 const root = join(import.meta.dir, "..", "fixtures", "java")
@@ -746,5 +754,59 @@ describe("attributes passed in forms the model used to miss", () => {
     ])
     expect(typed(model, "a")).toEqual(["n:Integer"])
     expect(typed(model, "b")).toEqual(["s:String", "t:Integer"])
+  })
+})
+
+describe("what follows a map, and Kotlin's `to` in Java", () => {
+  const typed = (text: string, view: string) =>
+    new JavaModel([parseJava(text, "/C.java")])
+      .attributesForView(view)
+      .map((a) => `${a.name}:${a.type.raw}`)
+  const controller = (...methods: string[]) =>
+    `package a;\n@Controller\nclass C {\n${methods.map((m) => `  ${m}\n`).join("")}}`
+
+  test("a name or string `to` among Java's arguments is a key, not Kotlin's pair", () => {
+    const text = controller(
+      'void r(Context ctx, LocalDate from, LocalDate to) { ctx.render("r", Map.of("from", from, "to", to)); }',
+      '@GetMapping("/s") String s(Model model) { model.addAllAttributes(Map.of("to", 1, "k", "go to x")); return "s"; }',
+    )
+    expect(typed(text, "r")).toEqual(["from:LocalDate", "to:LocalDate"])
+    expect(typed(text, "s")).toEqual(["to:Integer", "k:String"])
+  })
+
+  test("a copy of a map keeps its keys, and other calls on it give none", () => {
+    const text = controller(
+      '@GetMapping("/a") ModelAndView a() { return new ModelAndView("a", new HashMap<>(Map.of("n", 1))); }',
+      '@GetMapping("/b") ModelAndView b() { return new ModelAndView("b", Map.copyOf(Map.of("n", 1))); }',
+      '@GetMapping("/c") ModelAndView c() { return new ModelAndView("c", Map.of("n", 1).entrySet()); }',
+      '@GetMapping("/d") ModelAndView d() { return new ModelAndView("d", Map.of("n", Map.of("inner", 1)).get("n")); }',
+    )
+    expect(typed(text, "a")).toEqual(["n:Integer"])
+    expect(typed(text, "b")).toEqual(["n:Integer"])
+    expect(typed(text, "c")).toEqual([])
+    expect(typed(text, "d")).toEqual([])
+  })
+
+  test("a local variable with $ in its name gives its type", () => {
+    const text = controller(
+      '@GetMapping("/u") String u(Model model) { User u$1 = new User(); model.addAttribute("u", u$1); return "u"; }',
+    )
+    expect(typed(text, "u")).toEqual(["u:User"])
+  })
+
+  test("arguments split at commas outside brackets, strings, comments and type arguments", () => {
+    const split = (text: string) => {
+      const masked = maskJava(text)
+      return splitArgs(masked, 0, text.length).map((a) => text.slice(a.start, a.end))
+    }
+    expect(split('"a, b", /* , */ x')).toEqual(['"a, b"', "x"])
+    expect(split("new HashMap<String, Object>(), Map.<K, V>of()")).toEqual([
+      "new HashMap<String, Object>()",
+      "Map.<K, V>of()",
+    ])
+    // A `<` after a space is a comparison, even when a `>` follows later.
+    expect(split("a < b, c > d")).toEqual(["a < b", "c > d"])
+    expect(split("a<b, c>d")).toEqual(["a<b, c>d"])
+    expect(split("f(x -> x > 1, y), z")).toEqual(["f(x -> x > 1, y)", "z"])
   })
 })

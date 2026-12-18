@@ -81,10 +81,18 @@ With `pebble.java.enabled` (default on), the extension reads the sources under
 - **Which code renders which template**, and what it puts in the model:
   - Spring MVC in Java or Kotlin: `@GetMapping` handlers returning a view name, `ModelAndView`,
     `model.addAttribute("user", user)`, `model["user"] = user`, `@ModelAttribute` methods and
-    parameters, `@ControllerAdvice`.
-  - Ktor: `call.respond(PebbleContent("x.peb", mapOf("user" to user)))` and `call.respondTemplate(...)`.
-  - Javalin: `ctx.render("x.peb", Map.of("user", user))`.
+    parameters (named by `value` or `name`, or after their type), `@ControllerAdvice`, and maps
+    given to `model.addAllAttributes(…)`, `mergeAttributes(…)` or `ModelAndView.addAllObjects(…)`.
+  - Ktor: `call.respond(PebbleContent("x.peb", mapOf("user" to user)))` and `call.respondTemplate(...)`,
+    also with named arguments (`template = …`, `model = …`).
+  - Javalin: `ctx.render("x.peb", Map.of("user", user))`, in Kotlin also with `filePath = …` and
+    `model = …`.
   - Plain Pebble: `engine.getTemplate("x")` followed by `template.evaluate(writer, context)`.
+- **Maps of attributes** written as `Map.of(…)` (also `Map.<String, Object>of(…)`),
+  `Map.ofEntries(Map.entry(…))`, `Collections.singletonMap(…)`, Guava's `ImmutableMap.of(…)`,
+  `new HashMap<>(…)` or `Map.copyOf(…)` around one of those, Kotlin's `mapOf("user" to user)` and
+  its relatives, `+`, `.plus(…)`, `.toMap()` and `.toMutableMap()`, and local map variables filled
+  with `put("user", user)` or `map["user"] = user`.
 - **Types**: getters, record components, Lombok `@Data` fields, Kotlin properties and data
   classes, including collections (`List<Order>` gives the loop variable type `Order`).
 - **Extensions**: classes implementing `Filter`, `Function` or `Test`, their `getArgumentNames()`,

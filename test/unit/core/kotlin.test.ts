@@ -590,3 +590,53 @@ describe("kotlin attributes passed in forms the model used to miss", () => {
     expect(typed(model, "r.peb")).toEqual(["n:Integer"])
   })
 })
+
+describe("kotlin maps with calls after them", () => {
+  const modelOf = (text: string) => new JavaModel([parseKotlin(`package a\n${text}`, "/K.kt")])
+  const names = (model: JavaModel, view: string) => model.attributesForView(view).map((a) => a.name)
+
+  test("toMutableMap, toMap, + and plus keep or add keys; other calls give none", () => {
+    const model = modelOf(
+      [
+        "fun Route.r() {",
+        '  get("/a") {',
+        '    val m = mapOf("a" to 1).toMutableMap()',
+        '    m["b"] = 2',
+        '    call.respond(PebbleContent("a", m))',
+        "  }",
+        '  get("/b") { call.respond(PebbleContent("b", mapOf("a" to 1) + mapOf("b" to 2))) }',
+        '  get("/c") { call.respond(PebbleContent("c", mapOf("a" to 1).plus(mapOf("b" to 2)).toMap())) }',
+        '  get("/d") { call.respond(PebbleContent("d", mapOf("a" to 1) + ("b" to 2))) }',
+        '  get("/e") { call.respond(PebbleContent("e", mapOf("a" to mapOf("b" to 1)).getValue("a"))) }',
+        '  get("/f") { call.respond(PebbleContent("f", mapOf("a" to 1).filterKeys { it != "a" })) }',
+        "}",
+        "@Controller",
+        "class K {",
+        '  @GetMapping("/g") fun g() = ModelAndView("g", mapOf("a" to 1).toMutableMap())',
+        "}",
+      ].join("\n"),
+    )
+    expect(names(model, "a")).toEqual(["a", "b"])
+    expect(names(model, "b")).toEqual(["a", "b"])
+    expect(names(model, "c")).toEqual(["a", "b"])
+    expect(names(model, "d")).toEqual(["a", "b"])
+    expect(names(model, "e")).toEqual([])
+    expect(names(model, "f")).toEqual([])
+    expect(names(model, "g")).toEqual(["a"])
+  })
+
+  test("a string that holds ` to ` is a key or a value, not a pair", () => {
+    const model = modelOf(
+      '@Controller\nclass K {\n  @GetMapping("/a") fun a() = ModelAndView("a", mapOf("go to x" to 1, "b" to "a to b"))\n}',
+    )
+    expect(names(model, "a")).toEqual(["go to x", "b"])
+  })
+
+  test("Javalin's named filePath and model arguments", () => {
+    const model = modelOf(
+      'fun handler(ctx: Context) {\n  ctx.render(filePath = "j.peb", model = mapOf("a" to 1))\n  ctx.render(model = mapOf("b" to 1), filePath = "k.peb")\n}',
+    )
+    expect(names(model, "j.peb")).toEqual(["a"])
+    expect(names(model, "k.peb")).toEqual(["b"])
+  })
+})
