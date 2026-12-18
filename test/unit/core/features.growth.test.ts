@@ -38,37 +38,42 @@ const allDiagnostics = (a: Analysis) => diagnostics(a, spec, { templateExists: (
 const highlight = (a: Analysis) => semanticTokens(a, spec, { externalVariables: new Set(["x"]) })
 
 /** Every feature the language server offers, as it calls them, at `at` for those that take a position. */
-const FEATURES: ((a: Analysis, at: number) => unknown)[] = [
-  highlight,
-  allDiagnostics,
+const FEATURES: Record<string, (a: Analysis, at: number) => unknown> = {
+  semanticTokens: highlight,
+  diagnostics: allDiagnostics,
   // The server passes the diagnostics in the requested range; a whole-file range passes them all.
-  (a) => codeActions(a, allDiagnostics(a)),
-  (a, at) => completions(a, at, spec),
-  (a, at) => hover(a, at, spec),
-  (a, at) => signatureHelp(a, at, spec),
-  (a, at) => definition(a, at),
+  codeActions: (a) => codeActions(a, allDiagnostics(a)),
+  completions: (a, at) => completions(a, at, spec),
+  hover: (a, at) => hover(a, at, spec),
+  signatureHelp: (a, at) => signatureHelp(a, at, spec),
+  definition: (a, at) => definition(a, at),
   references,
-  (a) => documentSymbols(a),
-  (a) => foldingRanges(a),
-  (a) => inlayHints(a, 0, a.text.length),
-  (a) => documentLinks(a),
-  (a, at) => linkedEditingRanges(a, at),
-  (a) => lensAnchors(a),
-  (a, at) => autoCloseTag(a, at),
-  (a, at) => activeCallAt(a, at),
-  (a, at) => scopeAt(a.ast, a.model, at),
-  (a, at) => {
+  documentSymbols: (a) => documentSymbols(a),
+  foldingRanges: (a) => foldingRanges(a),
+  inlayHints: (a) => inlayHints(a, 0, a.text.length),
+  documentLinks: (a) => documentLinks(a),
+  linkedEditingRanges: (a, at) => linkedEditingRanges(a, at),
+  lensAnchors: (a) => lensAnchors(a),
+  autoCloseTag: (a, at) => autoCloseTag(a, at),
+  activeCallAt: (a, at) => activeCallAt(a, at),
+  scopeAt: (a, at) => scopeAt(a.ast, a.model, at),
+  typeOfExpression: (a, at) => {
     const e = locate(a.ast, at).expr
     return e && typeOfExpression(e, a, noTypes)
   },
-]
+}
 const everyFeature = (a: Analysis, at: number) => {
-  for (const feature of FEATURES) feature(a, at)
+  for (const feature of Object.values(FEATURES)) feature(a, at)
 }
 
 /** Analyses the text once, then runs `feature` just after the last `marker` in it. */
+const analyses = new Map<string, Analysis>()
 function prepared(text: string, marker: string, feature: (a: Analysis, at: number) => unknown) {
-  const analysis = analyze(text)
+  let analysis = analyses.get(text)
+  if (!analysis) {
+    analysis = analyze(text)
+    analyses.set(text, analysis)
+  }
   const at = text.lastIndexOf(marker) + marker.length
   return () => feature(analysis, at)
 }
@@ -83,34 +88,70 @@ const nested = (depth: number) => {
   return text
 }
 
-const elseifChain = (n: number) =>
-  prepared(
-    `{% set a = 1 %}{% if a %}x${"{% elseif b %}{{ a }}".repeat(n)}{% endif %}`,
-    "{{ ",
-    (a, at) => [highlight(a), references(a, at)],
-  )
+const many = (n: number, piece: (i: number) => string) =>
+  Array.from({ length: n }, (_, i) => piece(i)).join("")
 
-const wrongEndblocks = (n: number) =>
-  prepared(
-    Array.from({ length: n }, (_, i) => `{% block b${i} %}{% endblock c${i} %}\n`).join(""),
-    "",
-    (a) => codeActions(a, allDiagnostics(a)),
-  )
+/**
+ * Templates that repeat one piece `n` times. Every feature runs on each of them together, which
+ * finds a feature that turns quadratic only when it is a good part of the time; the features
+ * that broke that way before have cases of their own below.
+ */
+const SHAPES: Record<string, (n: number) => string> = {
+  "many sibling blocks": (n) => many(n, (i) => `{% block b${i} %}{{ x }}{% endblock %}\n`),
+  "many sibling macros": (n) =>
+    many(n, (i) => `{% macro m${i}(a, b=1) %}{{ a ~ b }}{% endmacro %}{{ m${i}(a=1) }}\n`),
+  "many sets": (n) => many(n, (i) => `{% set v${i} = v${i > 0 ? i - 1 : 0} %}{{ v${i} }}\n`),
+  "many imports": (n) =>
+    many(
+      n,
+      (i) =>
+        `{% import "t${i}.peb" as t${i} %}{% from "f${i}.peb" import m${i} as k${i} %}{{ t${i}.x() }}{{ k${i}() }}\n`,
+    ),
+  // A tenth as long, since each filter nests the chain one level deeper and E008 stops at 500.
+  "a long filter chain": (n) => `{{ a${" | upper | default('x')".repeat(n / 10)} }}`,
+  "many unknown and stray tags": (n) => "{% foo %}{% endif %}{% else %}\n".repeat(n),
+}
 
 // Each case has a small input and one 10 times as large.
 const CASES: [string, () => unknown, () => unknown][] = [
   [
     "semantic tokens and references in a long elseif chain that uses one variable",
-    elseifChain(300),
-    elseifChain(3000),
+    prepared(
+      `{% set a = 1 %}{% if a %}x${"{% elseif b %}{{ a }}".repeat(300)}{% endif %}`,
+      "{{ ",
+      (a, at) => [highlight(a), references(a, at)],
+    ),
+    prepared(
+      `{% set a = 1 %}{% if a %}x${"{% elseif b %}{{ a }}".repeat(3000)}{% endif %}`,
+      "{{ ",
+      (a, at) => [highlight(a), references(a, at)],
+    ),
   ],
-  ["quick fixes for many endblocks with the wrong name", wrongEndblocks(100), wrongEndblocks(1000)],
   [
-    // The parser stops at 500 levels (E008), so this one grows in depth from 48 to 480.
-    "every feature on tags nested 10 times as deep",
-    prepared(nested(48), "{{ ", everyFeature),
-    prepared(nested(480), "{{ ", everyFeature),
+    "quick fixes for many endblocks with the wrong name",
+    ...([100, 1000].map((n) =>
+      prepared(
+        many(n, (i) => `{% block b${i} %}{% endblock c${i} %}\n`),
+        "",
+        FEATURES.codeActions,
+      ),
+    ) as [() => unknown, () => unknown]),
   ],
+  ...Object.entries(SHAPES).map(([shape, build]): [string, () => unknown, () => unknown] => [
+    `every feature on ${shape}`,
+    prepared(build(100), "{{ ", everyFeature),
+    prepared(build(1000), "{{ ", everyFeature),
+  ]),
+  // The parser stops at 500 levels (E008), so these grow in depth from 48 to 480, and each
+  // feature is measured on its own, since most of them walk the nesting.
+  ...Object.entries({ ...FEATURES, locate: (a: Analysis, at: number) => locate(a.ast, at) })
+    // The template names it lists are not nested, so it has nothing to grow with.
+    .filter(([feature]) => feature !== "documentLinks")
+    .map(([feature, run]): [string, () => unknown, () => unknown] => [
+      `${feature} on tags nested 10 times as deep`,
+      prepared(nested(48), "{{ ", run),
+      prepared(nested(480), "{{ ", run),
+    ]),
 ]
 
 describe("feature time growth", () => {

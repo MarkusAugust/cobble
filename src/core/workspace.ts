@@ -77,12 +77,24 @@ export class TemplateGraph {
 
   /** Every template below the given file in the extends hierarchy (transitively). */
   async descendantsOf(filePath: string): Promise<TemplateEntry[]> {
+    // Which templates each template's children are, found in one pass over the files: asking
+    // `childrenOf` for each template found would read every file again for each one.
+    const children = new Map<string, TemplateEntry[]>()
+    for (const file of await this.allFiles()) {
+      const analysis = await this.analysisOf(file)
+      const name = analysis?.model.extends?.literalName
+      if (!analysis || name === undefined) continue
+      const parent = await this.resolve(name, file)
+      if (parent === null) continue
+      const list = children.get(parent) ?? []
+      list.push({ filePath: file, analysis })
+      children.set(parent, list)
+    }
     const out: TemplateEntry[] = []
     const seen = new Set<string>([filePath])
     const queue = [filePath]
-    while (queue.length > 0) {
-      const next = queue.shift() as string
-      for (const child of await this.childrenOf(next)) {
+    for (let i = 0; i < queue.length; i++) {
+      for (const child of children.get(queue[i]) ?? []) {
         if (seen.has(child.filePath)) continue
         seen.add(child.filePath)
         out.push(child)

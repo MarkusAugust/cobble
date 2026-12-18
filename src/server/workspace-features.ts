@@ -100,13 +100,14 @@ export class WorkspaceFeatures {
     forRename: boolean,
   ): Promise<Map<string, Location[]>> {
     const out = new Map<string, Location[]>(names.map((n) => [n, []]))
+    const wanted = new Set(names)
     const push = (d: TextDocument, byName: Map<string, { start: number; end: number }[]>) => {
       for (const [name, ranges] of byName) {
         const list = out.get(name)
         if (list) for (const r of ranges) list.push({ uri: d.uri, range: toLspRange(d, r) })
       }
     }
-    push(doc, macroReferences(analysis, names, template, forRename))
+    push(doc, macroReferences(analysis, wanted, template, forRename))
     const graph = this.index.graph(settings, customTags)
     const resolve = this.index.resolver(settings)
     // Find the file that defines the macros.
@@ -115,7 +116,7 @@ export class WorkspaceFeatures {
     if (!definingFile) return out
     if (definingFile !== filePath) {
       const defining = await this.index.analysisOf(definingFile, customTags)
-      if (defining) push(docFor(definingFile, defining), macroReferences(defining, names))
+      if (defining) push(docFor(definingFile, defining), macroReferences(defining, wanted))
     }
     for (const importer of await graph.importersOf(definingFile)) {
       if (importer.filePath === filePath) continue
@@ -127,7 +128,7 @@ export class WorkspaceFeatures {
         if (!name || seen.has(name)) continue
         seen.add(name)
         if ((await resolve(name, importer.filePath)) !== definingFile) continue
-        push(importerDoc, macroReferences(importer.analysis, names, name, forRename))
+        push(importerDoc, macroReferences(importer.analysis, wanted, name, forRename))
       }
     }
     for (const [name, list] of out) out.set(name, dedupe(list))

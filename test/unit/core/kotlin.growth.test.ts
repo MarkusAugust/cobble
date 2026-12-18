@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { parseKotlin } from "../../../src/core"
+import { growth, MAX_RATIO } from "../growth"
 
 /** As in parser.growth.test.ts: 10 times the input may take at most 30 times as long. */
-const MAX_RATIO = 30
 
 const SHAPES: Record<string, (n: number) => string> = {
   "many properties": (n) =>
@@ -57,10 +57,17 @@ function baseSize(build: (n: number) => string): number {
 
 describe("Kotlin parse time growth", () => {
   for (const [shape, build] of Object.entries(SHAPES)) {
-    test(`${shape}: 10 times the input takes at most ${MAX_RATIO} times as long`, () => {
+    test(`${shape}: 10 times the input takes at most ${MAX_RATIO} times as long`, async () => {
       const n = baseSize(build)
-      expect(fastest(build(n * 10)) / fastest(build(n))).toBeLessThan(MAX_RATIO)
-    })
+      const small = build(n)
+      const large = build(n * 10)
+      const { ratio, summary } = await growth(
+        shape,
+        () => parseKotlin(small, "/X.kt"),
+        () => parseKotlin(large, "/X.kt"),
+      )
+      expect(ratio < MAX_RATIO ? "linear" : summary).toBe("linear")
+    }, 30_000)
   }
 
   test("templates nested in a half-written one don't read the same text again", () => {
