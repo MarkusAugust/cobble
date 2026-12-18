@@ -84,6 +84,12 @@ describe("auto close", () => {
       pattern: LINKED_NAME_PATTERN,
     })
     expect(at("{% block con§tent %}x{% endblock content %}")?.pattern).toBe(LINKED_NAME_PATTERN)
+    expect(at("{% block 'a§' %}x{% endblock 'a' %}")).toEqual({
+      names: ["a", "a"],
+      pattern: LINKED_STRING_NAME_PATTERN,
+    })
+    // A string left open is not a quoted name, so the endblock's quotes are not dropped.
+    expect(at('{% block "a§ %}x{% endblock "a" %}')).toBeNull()
     const quoted = new RegExp(`^(?:${LINKED_STRING_NAME_PATTERN})$`)
     for (const name of ["my-block", "a b", "", "æ%}"]) expect(quoted.test(name)).toBe(true)
     for (const name of ['a"b', "a'b", "a\nb"]) expect(quoted.test(name)).toBe(false)
