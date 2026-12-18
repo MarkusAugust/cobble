@@ -75,8 +75,10 @@ picks up changed custom tags and new workspace folders straight away.
 - A class implementing `java.util.function.Function` is no longer taken for a Pebble function.
 - Go to definition on a template attribute lands on its key, such as `"order"` in
   `mapOf("order" to order)` or `model.addAttribute("order", order)`, instead of on the call it
-  is passed to. A `@ModelAttribute` parameter leads to the parameter's name, and a record
-  component to its own name instead of the record's.
+  is passed to. A name given in `@ModelAttribute("search")` or `@ModelAttribute(name = "search")`
+  leads inside its quotes too; a `@ModelAttribute` method or parameter whose name Spring derives
+  from its type leads to the method's or parameter's name. A record component leads to its own
+  name instead of the record's.
 - Java names with combining marks, such as `café` written as `e` and an accent, keep the mark
   instead of losing it.
 - Getters whose property starts with a capital outside A–Z, such as `getÆrlighet()`, give the
