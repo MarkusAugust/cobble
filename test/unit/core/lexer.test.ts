@@ -236,6 +236,42 @@ describe("lexer", () => {
     expect(strings.filter((t) => !t.unterminated)).toEqual([])
   })
 
+  test("a string that starts where a read rest of a tag ends is checked again", () => {
+    // The rest of the tag after `"x }}"` is read up to the `}}` after it, which ends where the
+    // string `"b` starts. That string is not part of what was read, so it is checked on its own
+    // and cut.
+    const r = lex('{{ {"a": "x }}" }}"b }} more }}')
+    const strings = r.tokens.filter((t) => t.kind === "string")
+    expect(strings.map((t) => [t.start, t.end, t.unterminated ?? false])).toEqual([
+      [4, 7, false],
+      [9, 15, false],
+      [18, 21, true],
+    ])
+    expect(r.tokens.find((t) => t.kind === "printClose")).toMatchObject({ start: 21, end: 23 })
+    expect(r.diagnostics.map((d) => [d.code, d.start])).toEqual([
+      ["E006", 17],
+      ["E001", 18],
+    ])
+  })
+
+  test("the budget counts reads of a tag's rest that are rejected, not ones that are accepted", () => {
+    // One region is read by two cut strings, then by the tags in it. Each tag's rest is accepted
+    // in `triple` and rejected in `rejected`.
+    const head = '{% set x = "x %} {{ \\"a }}'
+    const tail = '" z %}<p>{{ "q }}</p>{{ y }}'
+    const tag = (rest: string) => `{{ 'b }}' ~ ${"x ~ ".repeat(50)}${rest} }}`
+    const triple = head + tag("y").repeat(50) + tail
+    const rejected = head + tag("y z").repeat(50) + tail
+    const last = (text: string) =>
+      lex(text)
+        .tokens.filter((t) => t.kind === "string")
+        .at(-1)
+    // Accepted reads leave the budget for the stray quote at the end.
+    expect(last(triple)).toMatchObject({ value: "q ", unterminated: true })
+    // Rejected ones use it up, and after that strings follow Pebble's rules: this one runs on.
+    expect(last(rejected)).toMatchObject({ value: "q }}</p>{{ y }}", unterminated: true })
+  })
+
   test("a custom tag may take a string followed by a word", () => {
     expect(lex('{% mytag "a%}" foo %}').diagnostics).toEqual([])
     expect(lex('{% mytag "a%}" foo %}').tokens[2]).toMatchObject({ kind: "string", value: "a%}" })
