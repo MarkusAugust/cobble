@@ -325,9 +325,9 @@ class ScopeWalk {
         if (first(node)) continue
         // A block inside a top-level for, if or filter: that statement never runs, and the
         // parent renders the block from the template's variables.
-        // Blocks in a macro or an embed belong to them.
+        // Blocks in a macro, an embed or another block belong to them.
         const blocks: ast.Node[] = []
-        if (node.type !== "Macro" && node.type !== "Embed")
+        if (node.type !== "Macro" && node.type !== "Embed" && node.type !== "Block")
           for (const child of childBodies(node))
             walk(child, (n, parents) => {
               const owned = parents.some(

@@ -657,6 +657,8 @@ describe("what Pebble itself would read", () => {
       "{% endblock %}{% endembed %}",
     ],
     ...["{% filter upper %}", "{% endfilter %}", "{{ a }}", "{{ b }}", "{{ c }}"],
+    // Blocks nested in blocks run with the block around them.
+    ...["{% block o %}{% set c = 1 %}{% block i %}{{ c }}", "{% endblock %}{% endblock %}"],
   ]
   const pebbleTemplate = fc
     .array(fc.constantFrom(...ORACLE_PIECES), { maxLength: 14 })
@@ -1113,6 +1115,31 @@ describe("cases from the third round of mutation testing", () => {
       "def - refs 0,1 variable[declaration]",
       "def 0 refs 0,1 variable",
       "def - refs - variable[declaration,readonly]",
+    ])
+  })
+
+  test("in a child template, a nested block sees its outer block's sets", () => {
+    const text =
+      '{% extends "p" %}{% block outer %}{% set c = 1 %}{% block inner %}{{ c }}{% endblock %}{% endblock %}'
+    expect(occurrences(text, "c")).toEqual([
+      "def - refs 0,1 variable[declaration]",
+      "def 0 refs 0,1 variable",
+    ])
+  })
+
+  test("known limit: a use in an embed reads the loop's last set, not the embed's", () => {
+    // On the second round, the right-hand `x` in the embed reads what the embed's own set wrote
+    // just before, since the loop's `x` exists by then. The walk gives the loop's set from the
+    // round before, which Pebble reads too, only one step later. All five are one variable, so
+    // references and rename are right; only go to definition picks the other set.
+    const text =
+      '{% for i in l %}{% embed "e" %}{% block y %}{{ x }}{% set x = x %}{% endblock %}{% endembed %}{% set x = x %}{% endfor %}'
+    expect(occurrences(text, "x")).toEqual([
+      "def 3 refs 0,1,2,3,4 variable",
+      "def - refs 0,1,2,3,4 variable[declaration]",
+      "def 3 refs 0,1,2,3,4 variable",
+      "def - refs 0,1,2,3,4 variable[declaration]",
+      "def 3 refs 0,1,2,3,4 variable",
     ])
   })
 
