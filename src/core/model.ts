@@ -491,9 +491,10 @@ class ScopeWalk {
       const v = holder?.vars.get(e.name)
       if (v) this.resolution.variables.set(e, v)
       const loop = this.loops[this.loops.length - 1]
-      // Found in a scope inside the innermost loop, or the loop's own variable, which each round
-      // puts again: the next round finds the same.
-      if (!loop || (holder && holder.depth > loop.frame.depth)) return
+      // Found in the innermost loop's own scope or one inside it: what put it there runs again
+      // before the use on every round, and a set among them that would change an outer variable
+      // instead is tied to it by itself. The next round finds the same.
+      if (!loop || (holder && holder.depth >= loop.frame.depth)) return
       // Also when a set in the body changed it: the next round starts from the new item again.
       if (holder?.fresh?.has(e.name)) return
       if (v) {

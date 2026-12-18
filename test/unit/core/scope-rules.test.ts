@@ -1143,6 +1143,28 @@ describe("cases from the third round of mutation testing", () => {
     ])
   })
 
+  test("an import in an inner loop is apart from the outer loop's, unless a use reads both", () => {
+    // The inner loop's `{{ forms }}` comes after its own import, which every round puts again,
+    // so it never reads the outer loop's import: two variables.
+    const apart =
+      '{% for user in z %}{% if forms %}{% import "f" as forms %}{% else %}{% for user in z %}{% import "f" as forms %}{{ forms }}{% endfor %}{% endif %}{% endfor %}'
+    expect(occurrences(apart, "forms")).toEqual([
+      "def 1 refs 0,1 variable[readonly]",
+      "def - refs - variable[declaration,readonly]",
+      "def - refs - variable[declaration,readonly]",
+      "def 2 refs 2,3 variable[readonly]",
+    ])
+    // Before the inner import, a round may read the outer loop's import or the inner one from
+    // the round before: one variable.
+    const tied =
+      '{% for user in z %}{% if c %}{% import "f" as forms %}{% else %}{% for user in z %}{{ forms }}{% import "f" as forms %}{% endfor %}{% endif %}{% endfor %}'
+    expect(occurrences(tied, "forms")).toEqual([
+      "def - refs - variable[declaration,readonly]",
+      "def 2 refs 0,1,2 variable[readonly]",
+      "def - refs - variable[declaration,readonly]",
+    ])
+  })
+
   test("a use three loops deep resolves without hanging", () => {
     // Run apart, so that a walk that never ends fails within the time limit instead of hanging.
     const text =
