@@ -787,6 +787,24 @@ describe("what follows a map, and Kotlin's `to` in Java", () => {
     expect(typed(text, "d")).toEqual([])
   })
 
+  test("putAll adds a map's keys, to a local map or to the model", () => {
+    const text = controller(
+      '@GetMapping("/a") ModelAndView a() { Map<String, Object> m = new HashMap<>(); m.putAll(Map.of("a", 1)); return new ModelAndView("a", m); }',
+      '@GetMapping("/b") String b(ModelMap model) { model.putAll(Map.of("b", 2)); return "b"; }',
+    )
+    expect(typed(text, "a")).toEqual(["a:Integer"])
+    expect(typed(text, "b")).toEqual(["b:Integer"])
+  })
+
+  test("a string or number added to a map is arithmetic, not a sum of maps", () => {
+    const text = controller(
+      '@GetMapping("/a") ModelAndView a(User u) { Map<String, Object> suffix = Map.of("x", 1); return new ModelAndView("a", "a" + suffix, u); }',
+      '@GetMapping("/b") ModelAndView b() { Map<String, Object> m = Map.of("x", 1); return new ModelAndView("b", 1 + m); }',
+    )
+    expect(typed(text, "a")).toEqual([])
+    expect(typed(text, "b")).toEqual([])
+  })
+
   test("a local variable with $ in its name gives its type", () => {
     const text = controller(
       '@GetMapping("/u") String u(Model model) { User u$1 = new User(); model.addAttribute("u", u$1); return "u"; }',

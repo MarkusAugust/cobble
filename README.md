@@ -92,7 +92,7 @@ With `pebble.java.enabled` (default on), the extension reads the sources under
   `Map.ofEntries(Map.entry(…))`, `Collections.singletonMap(…)`, Guava's `ImmutableMap.of(…)`,
   `new HashMap<>(…)` or `Map.copyOf(…)` around one of those, Kotlin's `mapOf("user" to user)` and
   its relatives, `+`, `.plus(…)`, `.toMap()` and `.toMutableMap()`, and local map variables filled
-  with `put("user", user)` or `map["user"] = user`.
+  with `put("user", user)`, `putAll(…)`, `map["user"] = user` or `map += "user" to user`.
 - **Types**: getters, record components, Lombok `@Data` fields, Kotlin properties and data
   classes, including collections (`List<Order>` gives the loop variable type `Order`).
 - **Extensions**: classes implementing `Filter`, `Function` or `Test`, their `getArgumentNames()`,
