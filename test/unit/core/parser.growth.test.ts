@@ -33,6 +33,11 @@ const SHAPES: Record<string, (n: number) => string> = {
     '<p>{{ "a }}</p><a href="/x?a=1&b=2" class="c">{{ b }}</a>\n'.repeat(n),
   "valid strings with the delimiter in one tag": (n) => `{{ ${'"a }} b" ~ '.repeat(n)}"c" }}`,
   "expressions that run to the end after a string": (n) => '{{ "a }}" ~ ('.repeat(n),
+  // A tag without its close delimiter ends before the next tag, and so does a string in it.
+  "half-typed tags before tags": (n) =>
+    `<p class="a">{{ f("\n{% if a %}<b title='x'>{{ y.\n</b>{% endif %}{% for i in\n`.repeat(n),
+  "valid strings with tags in them in one tag": (n) => `{{ ${'"{{ a }}" ~ '.repeat(n)}"" }}`,
+  "strings with tags in them before half-typed tags": (n) => '{% x "{% y %}" {{ "{{ z '.repeat(n),
 }
 
 function fastest(text: string): number {

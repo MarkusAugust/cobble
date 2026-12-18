@@ -11,7 +11,8 @@ export function foldingRanges(analysis: Analysis): FoldingRange[] {
       return
     }
     if (node.type === "Text" || node.type === "Print") return
-    if (node.closeRange) ranges.push({ start: node.openRange.start, end: node.closeRange.end })
+    if (!node.closeRange) return
+    ranges.push({ start: node.openRange.start, end: node.closeRange.end })
     if (node.type === "If") {
       for (const b of node.branches) ranges.push({ start: b.range.start, end: b.range.end })
     }

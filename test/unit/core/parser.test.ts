@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type * as ast from "../../../src/core/ast"
 import { lex } from "../../../src/core/lexer"
 import { parse } from "../../../src/core/parser"
+import { checkHalfTyped } from "./invariants"
 
 const codes = (text: string) => parse(text).diagnostics.map((d) => d.code)
 const first = <T extends ast.Node>(text: string) => parse(text).ast.body[0] as T
@@ -281,7 +282,7 @@ describe("statements", () => {
       `{{ x${" ~ a".repeat(20000)} }}`,
       `{{ x${".b".repeat(20000)} }}`,
       `{{ x${" | upper".repeat(20000)} }}`,
-      `{{ ${"{{ ".repeat(20000)}`,
+      `{{ ${"{ ".repeat(20000)}`,
       `${"{% if a %}".repeat(20000)}x${"{% endif %}".repeat(20000)}`,
     ]
     for (const text of deep) expect(codes(text)).toContain("E008")
@@ -469,7 +470,10 @@ describe("a string whose closing quote is missing, before HTML", () => {
     ['{{ "a }}" ~ b. }}', true],
     ['{{ "a }}" ~ (b }}', true],
     ['{{ "a }}" ~ f(b, }}', true],
-    // Not at the end of the text.
+    // Not before another tag starts, nor at the end of the text.
+    ['{{ "a }}" ~ {{ b }}', false],
+    ['{{ "a }}" ~ {{ b }} }}', false],
+    ['{{ "a }}" ~ b {% if c %}{% endif %}', false],
     ['{{ "a }}" ~ b', false],
     // Tag words belong in `{% %}` tags, and a custom tag takes any tokens.
     ['{{ "a }}" as b }}', false],
@@ -481,6 +485,7 @@ describe("a string whose closing quote is missing, before HTML", () => {
     ['{% include "a %}" foo %}', false],
     ['{% include "a %}" with b c %}', false],
     ['{% mytag "a %}" b 1 "c" ) %}', true],
+    ['{% mytag "a %}" b {{ c }}', false],
   ]
   for (const [text, kept] of TAILS) {
     test(`${kept ? "keeps" : "cuts"} the string in ${text}`, () => {
@@ -561,6 +566,149 @@ describe("a string whose closing quote is missing, before HTML", () => {
       expect(r.diagnostics, text).toEqual([])
       const strings = r.tokens.filter((t) => t.kind === "string").map((t) => t.value)
       expect(strings, text).toContain(value)
+    }
+  })
+})
+
+describe("a tag whose close delimiter is missing", () => {
+  const LAYOUT = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{% block pageTitle %}Home{% endblock %}</title>
+  <link rel="stylesheet" href="/css/site.css?v=2">
+</head>
+<body class="page {{ bodyClass }}">
+  <nav><a href="/" class="nav-link">Don't miss</a></nav>
+  {% if user %}
+    <p data-on-click="$open = !$open">{{ user.name | upper }}</p>
+  {% endif %}
+  <form action="/search" method="get">
+    {% for item in items %}<input name="q" value="{{ item }}">{% endfor %}
+  </form>
+  {% block content %}{% include "footer.peb" with {"year": 2026} %}{% endblock %}
+</body>
+</html>
+`
+  const POINTS: [string, number][] = [
+    ["the start", 0],
+    ["the head", LAYOUT.indexOf("  <meta")],
+    ["a paragraph", LAYOUT.indexOf("{{ user.name")],
+    ["the form", LAYOUT.indexOf("    {% for")],
+    ["the content block", LAYOUT.indexOf("{% include")],
+    ["the end of a line", LAYOUT.indexOf("\n  <link")],
+  ]
+  const FRAGMENTS = [
+    "{{",
+    "{{ ",
+    "{%",
+    "{%- ",
+    "{{ x.",
+    "{{ x |",
+    '{{ f("',
+    '{{ user.email | lower | default("',
+    "{{ '",
+    "{% if a",
+    "{% if a and",
+    '{% include "x',
+    "{% for i in",
+    "{% endif",
+    "{% block b",
+    "{% set x = [",
+    "{% set x = {",
+  ]
+  for (const [where, offset] of POINTS) {
+    for (const fragment of FRAGMENTS) {
+      test(`${JSON.stringify(fragment)} typed at ${where}`, () => {
+        checkHalfTyped(LAYOUT, offset, fragment)
+      })
+    }
+  }
+
+  test("a print typed inside 150 nested ifs leaves them closed", () => {
+    const template = `${"{% if a %}".repeat(150)}x${"{% endif %}".repeat(150)}`
+    checkHalfTyped(template, 150 * 10, "{{")
+    expect(codes(`${"{% if a %}".repeat(150)}{{x${"{% endif %}".repeat(150)}`)).toEqual(["E001"])
+  })
+
+  test("a print typed at the top of a macro file keeps the macros", () => {
+    const template =
+      '{% macro input(name, value="") %}<input name="{{ name }}" value="{{ value }}">{% endmacro %}\n' +
+      "{% macro label(text) %}<label>{{ text }}</label>{% endmacro %}\n"
+    checkHalfTyped(template, 0, "{{")
+    const r = parse(`{{${template}`)
+    expect(r.ast.body.filter((n) => n.type === "Macro")).toHaveLength(2)
+  })
+
+  test("the unclosed tag is reported on its own opening delimiter and ends before the next tag", () => {
+    const text = "<p>{{ user.\n</p>{% block b %}{{ x }}{% endblock %}"
+    const r = parse(text)
+    expect(r.diagnostics.map((d) => [d.code, d.start, d.end])).toEqual([
+      ["E001", 3, 5],
+      ["E006", 12, 13],
+    ])
+    expect(r.ast.body.map((n) => n.type)).toEqual(["Text", "Print", "Block"])
+    expect(r.ast.body[1].range).toEqual({ start: 3, end: text.indexOf("{% block") })
+  })
+
+  test("a brace typed right before a tag belongs to the unclosed tag", () => {
+    for (const [fragment, next] of [
+      ["{% set x = {", "{{ y }}"],
+      ["{{ {", "{% if a %}{% endif %}"],
+      ["{{ {", "{# c #}"],
+    ]) {
+      checkHalfTyped(next, 0, fragment)
+      expect(parse(fragment + next).ast.body[1]?.range.start).toBe(fragment.length)
+    }
+  })
+
+  test("a comment ends an unclosed tag too", () => {
+    checkHalfTyped("<p>{# note #}</p>{% block b %}{% endblock %}", 3, "{{ x.")
+    expect(parse("{{ x.{# note #}").ast.body.map((n) => n.type)).toEqual(["Print", "Comment"])
+  })
+
+  test("a statement whose `%}` is missing neither opens nor closes a block", () => {
+    expect(codes("{% if a\n<p>{% block b %}{% endblock %}")).toEqual(["E001"])
+    expect(parse("{% if a\n{% block b %}{% endblock %}").ast.body.map((n) => n.type)).toEqual([
+      "Unknown",
+      "Block",
+    ])
+    expect(codes("{% if a %}x{% endif\n{% endif %}")).toEqual(["E001"])
+  })
+
+  test("a string that runs into the next tag ends before it", () => {
+    const text = '{{ f("<p>\n{% block b %}{{ x }}{% endblock %}<a href="/x">'
+    const r = parse(text)
+    expect(r.tokens[3]).toMatchObject({ kind: "string", value: "<p>\n", unterminated: true })
+    expect(r.diagnostics.every((d) => d.start <= text.indexOf("{% block"))).toBe(true)
+    expect(r.ast.body.map((n) => n.type)).toEqual(["Print", "Block", "Text"])
+  })
+
+  test("valid strings that contain a tag's opening delimiter stay whole", () => {
+    for (const [text, value] of [
+      ['{{ "{{ x }}" }}', "{{ x }}"],
+      ['{{ "{{" ~ x ~ "}}" }}', "{{"],
+      ["{% set tpl = '{% if a %}{{ b }}{% endif %}' %}", "{% if a %}{{ b }}{% endif %}"],
+      ['{{ "{# not a comment #}" | upper }}', "{# not a comment #}"],
+      ['{% mytag "{{ x }}" foo %}', "{{ x }}"],
+      ['{{ {"k": "{% x %}"} }}', "{% x %}"],
+    ]) {
+      const r = parse(text, { customTags: ["mytag"] })
+      expect(r.diagnostics, text).toEqual([])
+      expect(
+        r.tokens.filter((t) => t.kind === "string").map((t) => t.value),
+        text,
+      ).toContain(value)
+    }
+  })
+
+  test("braces of maps stay maps", () => {
+    for (const text of [
+      '{{ {"a": {"b": 1}} }}',
+      '{{ { "a": 1 }["a"] }}',
+      '{% set m = {"a": {}} %}',
+    ]) {
+      expect(codes(text), text).toEqual([])
     }
   })
 })

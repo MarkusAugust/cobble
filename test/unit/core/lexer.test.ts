@@ -228,6 +228,14 @@ describe("lexer", () => {
     expect(e001(`${'{{ \\"a }} '.repeat(n)}"y`)).toBe(n)
   })
 
+  test("a string known to run to the end is not read again for the rest of each tag", () => {
+    // Each tag's rest reaches the string that opens at `'b`. Reading it to the end each time
+    // would use up the budget, and the last strings would no longer be cut.
+    const text = `${'\\"}}{{ "a }}" ~ {{ \'}}\' ~ {% x '.repeat(5)}'b ${"x".repeat(20000)}`
+    const strings = lex(text).tokens.filter((t) => t.kind === "string")
+    expect(strings.filter((t) => !t.unterminated)).toEqual([])
+  })
+
   test("a custom tag may take a string followed by a word", () => {
     expect(lex('{% mytag "a%}" foo %}').diagnostics).toEqual([])
     expect(lex('{% mytag "a%}" foo %}').tokens[2]).toMatchObject({ kind: "string", value: "a%}" })

@@ -36,6 +36,29 @@ describe("completion context", () => {
     expect(ctx('{{ "}}" ~ § }}')).toMatchObject({ kind: "expression" })
   })
 
+  test("in a tag whose close delimiter is missing, before the next tag", () => {
+    expect(ctx("{{ user.§\n<p>{% block b %}{{ x }}{% endblock %}")).toMatchObject({
+      kind: "member",
+      base: ["user"],
+    })
+    expect(ctx('<a href="/x">{{ x | §\n{% if a %}{% endif %}')).toMatchObject({
+      kind: "filterName",
+    })
+    expect(ctx("{% if a %}{{ x | §{% endif %}")).toMatchObject({ kind: "filterName" })
+    expect(ctx('{% include "§\n{% block b %}{% endblock %}')).toMatchObject({
+      kind: "templateName",
+    })
+    // The tags after it are still tags.
+    expect(ctx("{{ x.\n{{ y | §")).toMatchObject({ kind: "filterName" })
+    for (const head of ["{{", "{% if a", "{{ x."]) {
+      const later = "<p>Don't</p>{% block b %}{{ y | § }}{% endblock %}<a title='x'>"
+      expect(ctx(`${head}\n${later}`), head).toMatchObject({ kind: "filterName" })
+    }
+    expect(ctx("{{ x.\n<p>{% block b %}{{ y | § }}{% endblock %}")).toMatchObject({
+      kind: "filterName",
+    })
+  })
+
   test("tag names", () => {
     expect(ctx("{% §")).toMatchObject({ kind: "tagName", prefix: "" })
     expect(ctx("{% en§")).toMatchObject({ kind: "tagName", prefix: "en" })
@@ -332,6 +355,10 @@ describe("symbols and folding", () => {
       "{% else %}\ny\n",
       "{# c\n d #}",
     ])
+  })
+  test("an if without its end tag doesn't fold, nor do its branches", () => {
+    const text = "{% if a %}\nx\n{% else %}\ny\n<p>\n</p>\n"
+    expect(foldingRanges(cursor(`${text}§`).analysis)).toEqual([])
   })
 })
 

@@ -19,7 +19,10 @@ export function hasPebble(text: string): boolean {
   return PEBBLE_DELIMITER.test(text)
 }
 
-/** Finds every Pebble region in the text. Unclosed regions extend to the end of the text. */
+/**
+ * Finds every Pebble region in the text. A region left unclosed ends before the next tag, or at
+ * the end of the text.
+ */
 export function findPebbleRegions(text: string, tokens: Token[] = lex(text).tokens): Region[] {
   const regions: Region[] = []
   let i = 0
