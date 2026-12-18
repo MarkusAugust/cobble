@@ -110,7 +110,11 @@ export function definition(
       const alias = model.imports.find(
         (imp) => imp.kind === "import" && imp.alias?.name === objectName,
       )
-      if (alias?.ref.literalName) {
+      // A macro does not see the template's aliases.
+      const visible = scopeAt(analysis.ast, model, call.callee.object.range.start).variables.some(
+        (v) => v.name === objectName && v.kind === "import-alias",
+      )
+      if (alias?.ref.literalName && visible) {
         return {
           kind: "macro",
           name: call.callee.property.name,

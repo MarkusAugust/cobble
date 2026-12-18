@@ -178,17 +178,26 @@ picks up changed custom tags and new workspace folders straight away.
   So were the usage counts on a file with 2,000 macros, which took 5 seconds, find references
   to a macro from a template that imports its file thousands of times, and the code lenses and
   block references of a template that a thousand others extend.
-- Variables follow Pebble's scoping rules, so go to definition, references, rename, completion
-  and highlighting agree with what Pebble does:
+- Variables follow Pebble's scoping rules, so go to definition, references, rename, completion,
+  hover and highlighting agree with what Pebble does:
   - a for loop's iterable is read before the loop's variable exists, so in
-    `{% for row in rows %}{% for row in row.cells %}` the second `row` is the outer loop's;
+    `{% for row in rows %}{% for row in row.cells %}` the second `row` is the outer loop's, and
+    completion after `row.` in the inner loop offers the outer row's properties;
   - a macro sees only its parameters and the variables it sets itself, not the template's
     variables, `import … as` aliases or Spring's and the controller's variables, and `_context`
-    only when a parameter has that name; a parameter's default sees the parameters before it;
+    only when a parameter has that name; a parameter's default sees the parameters before it.
+    `alias.macro()` calls inside a macro through the template's alias are no longer highlighted
+    or listed as references;
+  - `_context` is offered and highlighted outside macros, where it is the template's context;
   - several `set`s of one name in one scope are one variable, so references and rename cover
-    `{% set total = 0 %}`, every `{% set total = total + v %}` and every use; a `set` in an `if`
-    or a `block` writes to the template, and one in a loop body changes a variable that exists
-    outside the loop, else it belongs to the loop.
+    `{% set total = 0 %}`, every `{% set total = total + v %}` and every use, including a use
+    early in a loop body that reads, on the next round, what a later `set` in the body wrote;
+  - only for loops, macros and embeds have scopes: a `set` in an `if` or a `block` writes to the
+    scope around it, and one in a loop body changes a variable that exists outside the loop,
+    else it belongs to the loop; a `set` in an embed stays in the embed;
+  - an alias imported in a loop or a macro is visible only there, from the import on;
+  - in a template that extends another, blocks see all its top-level `set`s, and a `set` that
+    is not at the top level never runs there.
 
 ## [1.0.3] - 2026-10-05
 

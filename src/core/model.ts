@@ -128,8 +128,10 @@ export type VariableKind =
 
 /** One variable, however many times it is set: what references and rename change together. */
 export interface VariableBinding {
-  /** Where it is introduced and every `set` of it, in the order they come. */
+  /** Where it is introduced and every `set` of it, in no particular order. */
   sites: ast.Range[]
+  /** Set while the walk runs when two bindings turn out to be one variable; see `merge`. */
+  merged?: VariableBinding
 }
 
 export interface VariableInScope {
@@ -161,8 +163,8 @@ export interface Resolution {
 }
 
 /**
- * One scope of Pebble's `ScopeChain`. Only the template, a for loop's body and a macro have one;
- * a macro's is local, so looking a name up stops there.
+ * One scope of Pebble's `ScopeChain`. Only the template, a for loop's body, an embed's body and
+ * a macro have one; a macro's is local, so looking a name up stops there.
  */
 interface Frame {
   vars: Map<string, VariableInScope | undefined>
@@ -176,31 +178,80 @@ interface Frame {
   slots: Map<string, VariableBinding>
 }
 
+/** A variable expression read in a loop body, which the next round may read differently. */
+interface Use {
+  expr?: ast.VariableExpr
+  v?: VariableInScope
+  /** The depth of the scope it was found in, or -1. */
+  depth: number
+}
+
+/**
+ * A for loop being walked. Pebble pushes one scope for all its rounds, so a name set late in the
+ * body is what a use earlier in the body reads on the next round.
+ */
+interface Loop {
+  frame: Frame
+  /** The loop variable and `loop`, which each round puts again before the body. */
+  fresh: Set<string>
+  /** How many macros are open around it: uses inside a macro defined in the loop don't count. */
+  macros: number
+  uses: Map<string, Use[]>
+  /**
+   * Sets in the body that made a new variable, by name: on the next round they change the
+   * variable that exists by then, if one does.
+   */
+  sets: Map<string, VariableBinding[]>
+  assigned: Set<string>
+}
+
+/** What `scopeAt` gives, gathered where the walk passes the offset. */
+interface Snapshot {
+  variables: Map<string, VariableInScope>
+  enclosing: ast.Statement[]
+  /** The loops around the offset, whose later sets the next round sees there. */
+  loops: Set<Loop>
+}
+
 /** Whether `a` is set further on in the template than `b`. */
 const later = (a?: VariableInScope, b?: VariableInScope) =>
   (a?.range?.start ?? -1) > (b?.range?.start ?? -1)
 
-/** Thrown by a walk that has reached the offset it was asked about. */
-class Reached {
-  constructor(readonly scope: Scope) {}
+/** The binding that stands for `b` and every binding merged into it. */
+function find(b: VariableBinding): VariableBinding {
+  let root = b
+  while (root.merged) root = root.merged
+  return root
 }
+
+/** Statements that never close run to the end of what follows them. */
+const inside = (node: ast.Node, offset: number) =>
+  offset > node.range.start &&
+  (offset < node.range.end ||
+    (offset === node.range.end &&
+      childBodies(node).length > 0 &&
+      !("closeRange" in node && node.closeRange)))
 
 /**
  * Walks the template in the order Pebble runs it and follows its scoping rules (see
- * `ScopeChain`, `ForNode`, `SetNode` and `MacroNode` in Pebble):
+ * `ScopeChain`, `ForNode`, `SetNode`, `MacroNode`, `BodyNode` and `embedTemplate` in Pebble):
  *
- * - A for loop evaluates its iterable before it pushes the loop's scope, and runs its `else`
- *   in the scope around it.
+ * - A for loop evaluates its iterable before it pushes the loop's scope, keeps that scope for
+ *   all its rounds and runs its `else` in the scope around it. Each round puts the loop variable
+ *   and `loop` again; any other name set in the body is still there on the next round.
  * - A macro runs in a local scope that stops lookups: the template's variables, `_context` and
  *   `import … as` aliases do not reach it. A parameter's default sees the parameters before it.
+ * - An embed's body runs in a scope of its own.
  * - `set` writes to the nearest scope that has the name. If none has it, it creates it in the
  *   macro's scope inside a macro, else in the innermost scope. So a `set` in an `if` or a
- *   `block` writes to the template, and one in a loop body to the loop unless the name exists.
+ *   `block` writes to the scope around it.
+ * - A template that extends another runs only its top-level `set`s and imports; its blocks run
+ *   later, from the parent, after all of them.
  *
  * Only one branch of an `if`, and either a for loop's body or its `else`, runs, so each starts
  * from the variables before it, and after it any branch's variables may exist.
  *
- * With an `offset`, the walk stops there and throws what is visible at it.
+ * With an `offset`, it also notes what is visible there.
  */
 class ScopeWalk {
   readonly resolution: Resolution = {
@@ -208,6 +259,7 @@ class ScopeWalk {
     inMacro: new Set(),
     bindings: new Map(),
   }
+  snapshot?: Snapshot
   private readonly frames: Frame[] = []
   private readonly alive = new Set<Frame>()
   /**
@@ -217,10 +269,14 @@ class ScopeWalk {
   private readonly holders = new Map<string, Frame[]>()
   /** Where the innermost macro's scope is, below which nothing is visible. */
   private readonly locals: number[] = [0]
+  private readonly loops: Loop[] = []
   private readonly enclosing: ast.Statement[] = []
   private macros = 0
   /** Every change to a frame, with what it replaced, so branches can be undone. */
   private readonly log: [Frame, string, VariableInScope | undefined][] = []
+  /** Imports inside a loop or a macro, which put their alias where they run. */
+  private readonly nestedImports = new Set<ast.Node>()
+  private readonly importOf = new Map<ast.Node, ImportInfo>()
 
   constructor(
     private readonly template: ast.Template,
@@ -231,16 +287,43 @@ class ScopeWalk {
   run(): void {
     const root = this.push(false)
     this.put(root, { name: "_context", kind: "context", detail: "the template's context" })
-    // Aliases imported outside loops and macros: visible in the whole template, as before.
-    const nested = new Set<ast.Node>()
     walk(this.template.body, (node, parents) => {
       if (node.type === "Import" && parents.some((p) => p.type === "For" || p.type === "Macro"))
-        nested.add(node)
+        this.nestedImports.add(node)
     })
+    for (const imp of this.model.imports) this.importOf.set(imp.ref.statement, imp)
+    // Aliases imported anywhere else: visible in the whole template, as before.
     for (const imp of this.model.imports)
-      if (imp.kind === "import" && imp.alias && !nested.has(imp.ref.statement))
+      if (imp.kind === "import" && imp.alias && !this.nestedImports.has(imp.ref.statement))
         this.introduce(root, this.aliasOf(imp))
-    this.body(this.template.body, this.offset !== undefined)
+    const probe = this.offset !== undefined
+    const body = this.template.body
+    if (body.some((n) => n.type === "Extends")) {
+      // A child template: its top-level sets and imports run first, then each of the rest
+      // from there, as the parent may render its blocks in any order.
+      const first = (n: ast.Node) => n.type === "Set" || n.type === "Import"
+      for (const node of body) if (first(node)) this.node(node, this.probing(node))
+      for (const node of body) {
+        if (first(node)) continue
+        const mark = this.log.length
+        this.node(node, this.probing(node))
+        this.restore(mark)
+      }
+      if (probe) this.capture()
+    } else this.body(body, probe)
+    this.finish()
+  }
+
+  private probing(node: ast.Node): boolean {
+    return this.offset !== undefined && !this.snapshot && inside(node, this.offset)
+  }
+
+  /** Makes every merged binding point at the one that stands for it. */
+  private finish(): void {
+    for (const v of this.resolution.variables.values()) if (v.binding) v.binding = find(v.binding)
+    for (const [start, b] of this.resolution.bindings) this.resolution.bindings.set(start, find(b))
+    for (const v of this.snapshot?.variables.values() ?? [])
+      if (v.binding) v.binding = find(v.binding)
   }
 
   private aliasOf(imp: ImportInfo): VariableInScope {
@@ -300,11 +383,19 @@ class ScopeWalk {
     if (!previous) this.hold(v.name, frame)
   }
 
-  /** A new variable, with a binding of its own. */
+  /**
+   * A new variable, with a binding of its own, except that aliases of one name in one scope are
+   * one variable. `loop` has no place to rename.
+   */
   private introduce(frame: Frame, v: VariableInScope): void {
-    const binding: VariableBinding = { sites: v.range && v.kind !== "loop" ? [v.range] : [] }
-    if (v.range && v.kind !== "loop") this.resolution.bindings.set(v.range.start, binding)
-    frame.slots.set(v.name, binding)
+    const named = v.range && v.kind !== "loop"
+    const shared = v.kind === "import-alias" ? frame.slots.get(v.name) : undefined
+    const binding: VariableBinding = shared ? find(shared) : { sites: [] }
+    if (named && v.range) {
+      binding.sites.push(v.range)
+      this.resolution.bindings.set(v.range.start, binding)
+      frame.slots.set(v.name, binding)
+    }
     this.put(frame, { ...v, binding })
   }
 
@@ -318,8 +409,16 @@ class ScopeWalk {
     }
   }
 
-  private lookup(name: string): VariableInScope | undefined {
-    return this.holder(name)?.vars.get(name)
+  /** Two bindings that one use may read are one variable: a rename must change both. */
+  private merge(a?: VariableBinding, b?: VariableBinding): void {
+    if (!a || !b) return
+    let ra = find(a)
+    let rb = find(b)
+    if (ra === rb) return
+    if (ra.sites.length < rb.sites.length) [ra, rb] = [rb, ra]
+    ra.sites.push(...rb.sites)
+    rb.sites = []
+    rb.merged = ra
   }
 
   /** `set name`: the scope that has the name, else the macro's, else the innermost. */
@@ -330,11 +429,26 @@ class ScopeWalk {
       holder ??
       (innermostLocal > 0 ? this.frames[innermostLocal] : this.frames[this.frames.length - 1])
     const existing = holder?.vars.get(name.name)
-    const binding = existing?.binding ?? target.slots.get(name.name) ?? { sites: [] }
+    // Setting `loop` or `_context` makes a variable of its own: the built-in has no name to
+    // rename with it.
+    const joined =
+      existing?.binding && existing.kind !== "loop" && existing.kind !== "context"
+        ? existing.binding
+        : undefined
+    const binding = find(joined ?? target.slots.get(name.name) ?? { sites: [] })
     target.slots.set(name.name, binding)
     binding.sites.push(name.range)
     this.resolution.bindings.set(name.range.start, binding)
     this.put(target, { name: name.name, kind: "set", range: name.range, binding })
+    const loop = this.loops[this.loops.length - 1]
+    if (loop && loop.macros === this.macros) {
+      loop.assigned.add(name.name)
+      if (!existing) {
+        const sets = loop.sets.get(name.name)
+        if (sets) sets.push(binding)
+        else loop.sets.set(name.name, [binding])
+      }
+    }
   }
 
   private resolveExpr(expr: ast.Expr | null | undefined): void {
@@ -342,8 +456,16 @@ class ScopeWalk {
     walkExpr(expr, (e) => {
       if (e.type !== "Variable") return
       if (this.macros > 0) this.resolution.inMacro.add(e)
-      const v = this.lookup(e.name)
+      const holder = this.holder(e.name)
+      const v = holder?.vars.get(e.name)
       if (v) this.resolution.variables.set(e, v)
+      const loop = this.loops[this.loops.length - 1]
+      if (loop && loop.macros === this.macros) {
+        const uses = loop.uses.get(e.name)
+        const use = { expr: e, v, depth: holder?.depth ?? -1 }
+        if (uses) uses.push(use)
+        else loop.uses.set(e.name, [use])
+      }
     })
   }
 
@@ -351,25 +473,79 @@ class ScopeWalk {
     for (const expr of nodeExpressions(node)) this.resolveExpr(expr)
   }
 
-  private reached(): never {
+  /** Notes what is visible here, the first time the walk reaches the offset. */
+  private capture(): void {
+    if (this.snapshot) return
     const variables = new Map<string, VariableInScope>()
-    let first = this.frames.length - 1
-    while (first > 0 && !this.frames[first].local) first--
+    const first = this.locals[this.locals.length - 1]
     for (let i = first; i < this.frames.length; i++)
       for (const [name, v] of this.frames[i].vars) {
         if (!v) continue
-        // A name set again in an inner scope keeps its place, with the inner variable.
+        // An inner scope's variable of the same name hides the outer one and comes after it.
         variables.delete(name)
         variables.set(name, v)
       }
-    const enclosing = [...this.enclosing]
-    throw new Reached({
-      variables: [...variables.values()],
-      enclosing,
-      inFor: enclosing.some((s) => s.type === "For"),
-      inMacro: enclosing.some((s) => s.type === "Macro"),
-      inBlock: enclosing.some((s) => s.type === "Block"),
-    })
+    this.snapshot = {
+      variables,
+      enclosing: [...this.enclosing],
+      loops: new Set(this.loops.filter((l) => l.macros === this.macros)),
+    }
+  }
+
+  /**
+   * At the end of a loop body: a use before a set of the same name in the body reads, on the
+   * next round, what that set wrote. Uses that are still open pass on to the loop around.
+   */
+  private closeLoop(loop: Loop): void {
+    for (const name of loop.assigned) {
+      const holder = this.holder(name)
+      const now = holder?.vars.get(name)
+      if (!holder || !now) continue
+      // Each round puts the loop variable and `loop` again before the body.
+      if (holder === loop.frame && loop.fresh.has(name)) continue
+      for (const use of loop.uses.get(name) ?? []) {
+        // Found in a scope inside the loop, which the next round makes again.
+        if (use.depth > loop.frame.depth) continue
+        if (!use.v) {
+          use.v = now
+          use.depth = holder.depth
+          if (use.expr) this.resolution.variables.set(use.expr, now)
+        } else if (use.v !== now) this.merge(use.v.binding, now.binding)
+      }
+      // A set that made a new variable finds this one on the next round and changes it.
+      for (const made of loop.sets.get(name) ?? []) this.merge(made, now.binding)
+      const snapshot = this.snapshot
+      if (snapshot?.loops.has(loop) && !snapshot.variables.has(name))
+        snapshot.variables.set(name, now)
+    }
+    const parent = this.loops[this.loops.length - 1]
+    if (!parent || parent.macros !== loop.macros) return
+    // Merged smaller into larger, so a use passes from loop to loop only a few times.
+    if (loop.uses.size > parent.uses.size) [loop.uses, parent.uses] = [parent.uses, loop.uses]
+    for (const [name, uses] of loop.uses) {
+      const open = uses.filter((u) => u.depth < loop.frame.depth)
+      if (open.length === 0) continue
+      const target = parent.uses.get(name)
+      if (!target) parent.uses.set(name, open)
+      else if (target.length >= open.length) target.push(...open)
+      else {
+        open.push(...target)
+        parent.uses.set(name, open)
+      }
+    }
+    if (loop.sets.size > parent.sets.size) [loop.sets, parent.sets] = [parent.sets, loop.sets]
+    for (const [name, sets] of loop.sets) {
+      const target = parent.sets.get(name)
+      if (!target) parent.sets.set(name, sets)
+      else if (target.length >= sets.length) target.push(...sets)
+      else {
+        sets.push(...target)
+        parent.sets.set(name, sets)
+      }
+    }
+    if (loop.assigned.size > parent.assigned.size)
+      [loop.assigned, parent.assigned] = [parent.assigned, loop.assigned]
+    for (const name of loop.assigned) parent.assigned.add(name)
   }
 
   /**
@@ -419,41 +595,38 @@ class ScopeWalk {
   private body(nodes: ast.Node[], probe: boolean): void {
     const offset = this.offset as number
     for (const node of nodes) {
-      if (!probe) {
-        this.node(node, false)
-        continue
-      }
-      if (offset <= node.range.start) this.reached()
-      // A statement that is never closed runs to the end of what follows it.
-      const open = childBodies(node).length > 0 && !("closeRange" in node && node.closeRange)
-      if (offset < node.range.end || (offset === node.range.end && open)) {
-        this.node(node, true)
-        this.reached()
+      if (probe && !this.snapshot) {
+        if (offset <= node.range.start) this.capture()
+        else if (inside(node, offset)) {
+          this.node(node, true)
+          this.capture()
+          continue
+        }
       }
       this.node(node, false)
     }
-    if (probe) this.reached()
+    if (probe) this.capture()
   }
 
   private node(node: ast.Node, probe: boolean): void {
     const offset = this.offset as number
     if (node.type === "Text" || node.type === "Comment") return
     if (node.type === "Print") {
-      if (probe) this.reached()
+      if (probe) this.capture()
       this.resolve(node)
       return
     }
-    if (probe) this.enclosing.push(node)
+    if (probe && !this.snapshot) this.enclosing.push(node)
     const inHeader = probe && offset < node.openRange.end
     switch (node.type) {
       case "Set":
-        if (probe) this.reached()
+        if (probe) this.capture()
         this.resolve(node)
         if (node.name) this.assign(node.name)
         return
       case "For": {
         this.resolve(node)
-        if (inHeader) this.reached()
+        if (inHeader) this.capture()
         // At the `{% else %}` tag the loop's scope is gone; at `{% endfor %}` it is not yet.
         const inBody =
           probe &&
@@ -465,10 +638,9 @@ class ScopeWalk {
           !!node.elseRange &&
           offset >= node.elseRange.end &&
           offset <= (node.closeRange?.start ?? node.range.end)
-        if (probe && !inBody && !inElse) this.reached()
+        if (probe && !inBody && !inElse) this.capture()
         const loop = () => {
-          this.push(false)
-          const frame = this.frames[this.frames.length - 1]
+          const frame = this.push(false)
           if (node.variable) {
             this.introduce(frame, {
               name: node.variable.name,
@@ -482,7 +654,18 @@ class ScopeWalk {
               detail: "loop.index, loop.length, loop.first, loop.last, loop.revindex",
             })
           }
+          const record: Loop = {
+            frame,
+            fresh: new Set(node.variable ? [node.variable.name, "loop"] : []),
+            macros: this.macros,
+            uses: new Map(),
+            sets: new Map(),
+            assigned: new Set(),
+          }
+          this.loops.push(record)
           this.body(node.body, inBody)
+          this.loops.pop()
+          this.closeLoop(record)
           this.pop()
         }
         if (node.elseBody && node.elseRange) {
@@ -502,11 +685,11 @@ class ScopeWalk {
           branch = node.branches.findIndex(
             (b) => offset >= (b.body[0]?.range.start ?? b.range.end) && offset <= b.range.end,
           )
-        if (probe && branch === -1) this.reached()
+        if (probe && branch === -1) this.capture()
         this.branches(
           node.branches.map((b, i) => ({
             size: b.range.end - b.range.start,
-            run: () => this.body(b.body, i === branch),
+            run: () => this.body(b.body, probe && i === branch),
           })),
         )
         return
@@ -522,31 +705,48 @@ class ScopeWalk {
             offset >= p.default.range.start &&
             offset <= p.default.range.end
           )
-            this.reached()
+            this.capture()
           this.resolveExpr(p.default)
           this.introduce(frame, { name: p.name.name, kind: "macro-parameter", range: p.name.range })
         }
-        if (inHeader) this.reached()
+        if (inHeader) this.capture()
         this.body(node.body, probe)
         this.macros--
         this.pop()
         return
       }
-      case "Import":
+      case "Embed":
         this.resolve(node)
-        if (inHeader || probe) this.reached()
+        if (inHeader) this.capture()
+        this.push(false)
+        this.body(node.body, probe)
+        this.pop()
+        return
+      case "Import": {
+        this.resolve(node)
+        if (probe) this.capture()
+        const imp = this.importOf.get(node)
+        if (!node.alias || !imp) return
+        const frame = this.frames[this.frames.length - 1]
         // Imported in a loop or a macro: put into the scope it runs in, from here on.
-        if (node.alias && this.frames.length > 1) {
-          const imp = this.model.imports.find((i) => i.ref.statement === node)
-          if (imp) this.introduce(this.frames[this.frames.length - 1], this.aliasOf(imp))
+        if (this.nestedImports.has(node)) {
+          this.introduce(frame, this.aliasOf(imp))
+          // A use before it in a loop body reads it on the next round.
+          const loop = this.loops[this.loops.length - 1]
+          if (loop && loop.macros === this.macros) loop.assigned.add(node.alias.name)
+        } else {
+          // Known everywhere, but from here on it is the import again, whatever was set before.
+          const binding = this.resolution.bindings.get(node.alias.range.start)
+          this.put(frame, { ...this.aliasOf(imp), binding })
         }
         return
+      }
       default: {
         this.resolve(node)
-        if (inHeader) this.reached()
+        if (inHeader) this.capture()
         // The other statements have no scope of their own: their bodies run in order.
         const bodies = childBodies(node)
-        if (probe && bodies.length === 0) this.reached()
+        if (probe && bodies.length === 0) this.capture()
         for (const child of bodies) this.body(child, probe)
       }
     }
@@ -555,13 +755,17 @@ class ScopeWalk {
 
 /** Variables and enclosing statements visible at an offset. */
 export function scopeAt(template: ast.Template, model: TemplateModel, offset: number): Scope {
-  try {
-    new ScopeWalk(template, model, offset).run()
-  } catch (e) {
-    if (e instanceof Reached) return e.scope
-    throw e
+  const scopes = new ScopeWalk(template, model, offset)
+  scopes.run()
+  const snapshot = scopes.snapshot as Snapshot
+  const enclosing = snapshot.enclosing
+  return {
+    variables: [...snapshot.variables.values()],
+    enclosing,
+    inFor: enclosing.some((s) => s.type === "For"),
+    inMacro: enclosing.some((s) => s.type === "Macro"),
+    inBlock: enclosing.some((s) => s.type === "Block"),
   }
-  throw new Error("the walk ends where it was asked to")
 }
 
 /**

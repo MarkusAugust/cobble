@@ -19,6 +19,7 @@ import {
   localReferences,
   locate,
   noTypes,
+  resolveVariables,
   scopeAt,
   semanticTokens,
   signatureHelp,
@@ -115,6 +116,10 @@ const SHAPES: Record<string, (n: number) => string> = {
       n,
       (i) => `{% if a %}{% set v${i} = 1 %}{% else %}{% set w${i} = v${i} %}{% endif %}{{ v${i} }}`,
     ),
+  "many imports in a macro": (n) =>
+    `{% macro m() %}${many(n, (i) => `{% import "t${i}" as t${i} %}{{ t${i}.x() }}`)}{% endmacro %}`,
+  "many imports in a loop": (n) =>
+    `{% for x in xs %}${many(n, (i) => `{{ t${i}.x() }}{% import "t${i}" as t${i} %}`)}{% endfor %}`,
   "a running total set in many loops": (n) =>
     `{% set total = 0 %}${"{% for v in vs %}{% set total = total + v %}{% endfor %}".repeat(n)}{{ total }}`,
 }
@@ -133,6 +138,16 @@ const CASES: [string, () => unknown, () => unknown][] = [
       "{{ ",
       (a, at) => [highlight(a), references(a, at)],
     ),
+  ],
+  [
+    "the variables of a macro with many imports",
+    ...([200, 2000].map((n) =>
+      prepared(
+        `{% macro m() %}${many(n, (i) => `{% import "t${i}" as t${i} %}{{ t${i}.x() }}`)}{% endmacro %}`,
+        "",
+        (a) => resolveVariables(a.ast, a.model),
+      ),
+    ) as [() => unknown, () => unknown]),
   ],
   [
     "quick fixes for many endblocks with the wrong name",
@@ -160,6 +175,25 @@ const CASES: [string, () => unknown, () => unknown][] = [
       ),
     ) as [() => unknown, () => unknown]),
   ],
+  ...(
+    [
+      [
+        "ifs nested in their first branch",
+        (d: number) =>
+          `${many(d, (i) => `{% if a %}{% set s${i} = 1 %}`)}${"{% else %}{% set t = 1 %}{% endif %}".repeat(d)}`,
+      ],
+      [
+        "ifs nested in their else",
+        (d: number) =>
+          `${many(d, (i) => `{% if a %}{% set t = 1 %}{% else %}{% set s${i} = 1 %}`)}${"{% endif %}".repeat(d)}`,
+      ],
+    ] as const
+  ).map(([shape, build]): [string, () => unknown, () => unknown] => [
+    // Each branch's variables are put back after the largest one, else this is quadratic.
+    `every feature on ${shape}, 10 times as deep`,
+    prepared(build(48), "", everyFeature),
+    prepared(build(480), "", everyFeature),
+  ]),
   // The parser stops at 500 levels (E008), so these grow in depth from 48 to 480, and each
   // feature is measured on its own, since most of them walk the nesting.
   ...Object.entries({ ...FEATURES, locate: (a: Analysis, at: number) => locate(a.ast, at) })

@@ -6,12 +6,18 @@ import {
   buildSpec,
   completions,
   definition,
+  hover,
   localReferences,
+  resolveVariables,
   scopeAt,
   semanticTokens,
   symbolAt,
+  type TypeInfo,
+  type TypeProvider,
+  typeOfVariable,
 } from "../../../src/core"
 import { fc } from "../property"
+import { type Runs, runPebble, TooManyPaths } from "./pebble-oracle"
 
 /**
  * Pebble's scoping rules, from its documentation and its `ScopeChain`, `ForNode`, `SetNode` and
@@ -266,6 +272,405 @@ describe("references and rename", () => {
         let renamed = text
         for (const r of ranges) renamed = renamed.slice(0, r.start) + fresh + renamed.slice(r.end)
         expect(groups(analyze(renamed))).toEqual(before)
+      }),
+    )
+  })
+})
+
+/**
+ * For each whole-word `name` in the text, in order: where go to definition leads (as the index
+ * of an occurrence, or "-"), its references (as indices) and its highlighting.
+ */
+function occurrences(text: string, name: string): string[] {
+  const analysis = analyze(text)
+  const all = starts(text, name)
+  const tokens = semanticTokens(analysis, spec, { externalVariables: new Set(["user"]) })
+  return all.map((p) => {
+    const d = definition(analysis, p)
+    const def = d?.kind === "variable" ? all.indexOf(d.localSelectionRange.start) : "-"
+    const symbol = symbolAt(analysis, p)
+    const refs =
+      symbol?.kind === "variable"
+        ? localReferences(analysis, symbol, true)
+            .map((r) => all.indexOf(r.start))
+            .join(",")
+        : "-"
+    const t = tokens.find((x) => x.start === p)
+    const token = t ? `${t.type}${t.modifiers.length ? `[${t.modifiers.join(",")}]` : ""}` : "none"
+    return `def ${def} refs ${refs} ${token}`
+  })
+}
+
+describe("scopes of embeds, imports and the loop's own names", () => {
+  test("a set in an embed's body stays in the embed", () => {
+    const text =
+      '{% embed "card" %}{% block body %}{% set x = 1 %}{{ x }}{% endblock %}{% endembed %}{{ x }}'
+    expect(occurrences(text, "x")).toEqual([
+      "def - refs 0,1 variable[declaration]",
+      "def 0 refs 0,1 variable",
+      "def - refs - none",
+    ])
+  })
+
+  test("an import in a for loop's else is visible after it in the else", () => {
+    const text =
+      '{% for i in l %}{% else %}{% import "f" as forms %}{{ forms.input() }}{% endfor %}'
+    expect(occurrences(text, "forms")).toEqual([
+      "def - refs - variable[declaration,readonly]",
+      "def 0 refs 0,1 variable[readonly]",
+    ])
+    expect(tokenAt(text, text.indexOf("input"))).toBe("macro")
+  })
+
+  test("an import in an if is known in the whole template", () => {
+    const text = '{% if c %}{% import "f" as forms %}{% endif %}{{ forms.input() }}'
+    expect(occurrences(text, "forms")).toEqual([
+      "def - refs - variable[declaration,readonly]",
+      "def 0 refs 0,1 variable[readonly]",
+    ])
+  })
+
+  test("setting loop makes a variable of its own, apart from the loop's", () => {
+    expect(
+      occurrences("{% for x in xs %}{% set loop = loop %}{{ loop }}{% endfor %}", "loop"),
+    ).toEqual([
+      "def - refs 0,2 variable[declaration]",
+      "def - refs - variable[readonly]",
+      "def 0 refs 0,2 variable",
+    ])
+    // Each round puts `loop` again before the body.
+    expect(
+      occurrences("{% for x in xs %}{{ loop }}{% set loop = 1 %}{% endfor %}", "loop"),
+    ).toEqual(["def - refs - variable[readonly]", "def - refs 1 variable[declaration]"])
+  })
+})
+
+describe("a loop's next round reads what the body set on the round before", () => {
+  test("a use before the set in the body is the same variable", () => {
+    const prev =
+      "{% for item in items %}{% if item.g != prev %}{{ item.g }}{% endif %}{% set prev = item.g %}{% endfor %}"
+    expect(occurrences(prev, "prev")).toEqual([
+      "def 1 refs 0,1 variable",
+      "def - refs 0,1 variable[declaration]",
+    ])
+    const total = "{% for v in vs %}{% set total = total + v %}{% endfor %}"
+    expect(occurrences(total, "total")).toEqual([
+      "def - refs 0,1 variable[declaration]",
+      "def 0 refs 0,1 variable",
+    ])
+  })
+
+  test("the loop variable is put again each round, so it is not the set's", () => {
+    expect(occurrences("{% for x in xs %}{{ x }}{% set x = 2 %}{{ x }}{% endfor %}", "x")).toEqual([
+      "def - refs 0,1,2,3 variable[declaration]",
+      "def 0 refs 0,1,2,3 variable",
+      "def - refs 0,1,2,3 variable[declaration]",
+      "def 2 refs 0,1,2,3 variable",
+    ])
+  })
+
+  test("a set in an inner loop and one in the outer body become one variable", () => {
+    const text =
+      "{% for b in bs %}{% for a in as %}{% set c = c %}{% else %}{% set c = 1 %}{% endfor %}{% endfor %}"
+    expect(occurrences(text, "c")).toEqual([
+      "def - refs 0,1,2 variable[declaration]",
+      "def 0 refs 0,1,2 variable",
+      "def - refs 0,1,2 variable[declaration]",
+    ])
+  })
+})
+
+describe("a template that extends another", () => {
+  test("its blocks run after all its top-level sets", () => {
+    const text = '{% extends "base" %}{% block c %}{{ title }}{% endblock %}{% set title = "x" %}'
+    expect(occurrences(text, "title")).toEqual([
+      "def 1 refs 0,1 variable",
+      "def - refs 0,1 variable[declaration]",
+    ])
+  })
+
+  test("a set inside an if at the top level never runs", () => {
+    const text =
+      '{% extends "base" %}{% if a %}{% set t = 1 %}{% endif %}{% block c %}{{ t }}{% endblock %}'
+    expect(occurrences(text, "t")).toEqual([
+      "def - refs 0 variable[declaration]",
+      "def - refs - none",
+    ])
+  })
+})
+
+describe("aliases the macro cannot see", () => {
+  const text =
+    '{% import "f" as forms %}{% macro m() %}{{ forms.input() }}{% endmacro %}{{ forms.input() }}'
+  const analysis = analyze(text)
+  const inside = text.indexOf("input")
+  const outside = text.lastIndexOf("input")
+
+  test("no definition, symbol or reference for a call through them", () => {
+    expect(definition(analysis, inside)).toBeNull()
+    expect(symbolAt(analysis, inside)).toBeNull()
+    const symbol = symbolAt(analysis, outside)
+    if (symbol?.kind !== "macro") throw new Error("no macro")
+    expect(localReferences(analysis, symbol).map((r) => r.start)).toEqual([outside])
+  })
+
+  test("from … import as names a macro, whose references are its calls", () => {
+    const from = '{% from "f" import input as field %}{{ field() }}{{ field }}'
+    // The call is renamed with the alias; `{{ field }}` is no variable at all.
+    expect(occurrences(from, "field")).toEqual([
+      "def - refs 0,1 macro[declaration]",
+      "def - refs - macro",
+      "def - refs - none",
+    ])
+  })
+})
+
+describe("types follow the loop the variable comes from", () => {
+  const type = (name: string, args: TypeInfo[] = []): TypeInfo => ({ raw: name, name, args })
+  const list = (of: TypeInfo): TypeInfo => ({ raw: `List<${of.raw}>`, name: "List", args: [of] })
+  const property = (name: string, t: TypeInfo) => ({ name, type: t, detail: name })
+  const types: TypeProvider = {
+    externalVariable: (name) =>
+      name === "rows" ? { type: list(type("Row")), detail: "rows" } : undefined,
+    externalVariableNames: () => ["rows"],
+    propertiesOf: (t) =>
+      t.name === "Row"
+        ? [property("cells", list(type("Cell")))]
+        : t.name === "Cell"
+          ? [property("value", type("String"))]
+          : [],
+    elementType: (t) => (t.name === "List" ? t.args[0] : undefined),
+  }
+  const members = (source: string) => {
+    const at = source.indexOf("§")
+    const text = source.replace("§", "")
+    return completions(analyze(text), at, spec, { types }).map((c) => c.label)
+  }
+
+  test("the inner loop's iterable has the outer loop's type, and its variable the element's", () => {
+    expect(members("{% for row in rows %}{% for row in row.§cells %}")).toContain("cells")
+    expect(
+      members("{% for row in rows %}{% for row in row.cells %}{{ row.§ }}{% endfor %}{% endfor %}"),
+    ).toContain("value")
+  })
+})
+
+describe("inside a macro, the controller's and Spring's variables are not there", () => {
+  const types: TypeProvider = {
+    externalVariable: (name) =>
+      name === "u" ? { type: { raw: "User", name: "User", args: [] }, detail: "u" } : undefined,
+    externalVariableNames: () => ["u"],
+    propertiesOf: () => [],
+    elementType: () => undefined,
+  }
+  test("in completion, hover and types", () => {
+    const text = "{% macro m() %}{{ u }}{{ request }}{% endmacro %}{{ u }}"
+    const analysis = analyze(text)
+    const [inside, outside] = starts(text, "u")
+    const labels = completions(analysis, inside, spec, { types }).map((c) => c.label)
+    expect(labels).not.toContain("u")
+    expect(labels).not.toContain("request")
+    expect(hover(analysis, inside, spec, { types })).toBeNull()
+    expect(hover(analysis, text.indexOf("request"), spec, { types })).toBeNull()
+    expect(typeOfVariable("u", analysis, inside, types)).toBeUndefined()
+    expect(typeOfVariable("u", analysis, outside, types)?.type.name).toBe("User")
+  })
+
+  test("hover on _context outside a macro calls it the template's context", () => {
+    expect(hover(analyze("{{ _context }}"), 3, spec)?.markdown).toContain("template's context")
+  })
+})
+
+/** Inputs from mutation testing, each pinned to what Pebble does with it. */
+const PINNED: [string, string, string, string[]][] = [
+  [
+    "an import in a loop's if, a set in its else",
+    '{% macro m() %}{% for i in xs %}{% if c %}{% set y = 1 %}{% else %}{% import "f" as y %}{{ i }}{{ i }}{% endif %}{{ y }}{% endfor %}{% endmacro %}',
+    "y",
+    [
+      "def - refs 0,1,2 variable[declaration]",
+      "def - refs - variable[declaration,readonly]",
+      "def 1 refs 0,1,2 variable[readonly]",
+    ],
+  ],
+  [
+    "an import in an if, a set in its else, in a loop",
+    '{% for i in xs %}{% if c %}{% import "f" as y %}{% else %}{% set y = 1 ~ 2 ~ 3 ~ 4 %}{% endif %}{% endfor %}',
+    "y",
+    ["def - refs - variable[declaration,readonly]", "def - refs 0,1 variable[declaration]"],
+  ],
+  [
+    "a set in a loop's if",
+    "{% for i in xs %}{% if c %}{% set y = 1 %}{% else %}{{ i }}{{ i }}{{ i }}{% endif %}{% endfor %}{{ y }}",
+    "y",
+    ["def - refs 0 variable[declaration]", "def - refs - none"],
+  ],
+  [
+    "an import and an if in a loop",
+    '{% for i in xs %}{% import "f" as y %}{% if c %}{% import "f" as y %}{% else %}{% set y = 1 ~ 2 ~ 3 ~ 4 %}{% endif %}{% endfor %}',
+    "y",
+    [
+      "def - refs - variable[declaration,readonly]",
+      "def - refs - variable[declaration,readonly]",
+      "def - refs 0,1,2 variable[declaration]",
+    ],
+  ],
+  [
+    "a loop variable after the loop",
+    "{% for x in xs %}{% else %}{{ 1 }}{{ 1 }}{{ 1 }}{{ 1 }}{% endfor %}{{ x }}",
+    "x",
+    ["def - refs 0 variable[declaration]", "def - refs - none"],
+  ],
+  [
+    "sets in if, elseif and a larger else",
+    "{% if a %}{% set y = 1 %}{% elseif b %}{% set y = 2 %}{% else %}{{ 1 }}{{ 1 }}{{ 1 }}{{ 1 }}{{ 1 }}{% endif %}{{ y }}",
+    "y",
+    [
+      "def - refs 0,1,2 variable[declaration]",
+      "def - refs 0,1,2 variable[declaration]",
+      "def 1 refs 0,1,2 variable",
+    ],
+  ],
+  [
+    "a set in an if before an import of its name",
+    '{% if c %}{% set a = 1 %}{% else %}{{ 1 }}{{ 1 }}{{ 1 }}{% endif %}{{ a }}{% import "f" as a %}',
+    "a",
+    [
+      "def - refs 0,1,2 variable[declaration]",
+      "def 0 refs 0,1,2 variable",
+      "def - refs - variable[declaration,readonly]",
+    ],
+  ],
+  [
+    "the larger branch sets more",
+    "{% if c %}{% set y = 1 %}{% set z = 1 %}{% set z = 1 %}{% else %}{% set y = 2 %}{% endif %}{{ y }}",
+    "y",
+    [
+      "def - refs 0,1,2 variable[declaration]",
+      "def - refs 0,1,2 variable[declaration]",
+      "def 1 refs 0,1,2 variable",
+    ],
+  ],
+  [
+    "a set in the smaller branch",
+    "{% if c %}{% set y = 1 %}{% else %}{{ 1 }}{{ 1 }}{{ 1 }}{% endif %}{{ y }}",
+    "y",
+    ["def - refs 0,1 variable[declaration]", "def 0 refs 0,1 variable"],
+  ],
+  [
+    "a set in a for loop's else",
+    "{% for x in xs %}{% else %}{% set a = 1 %}{% endfor %}{{ a }}",
+    "a",
+    ["def - refs 0,1 variable[declaration]", "def 0 refs 0,1 variable"],
+  ],
+  [
+    "the else does not see the body's set",
+    "{% set a = 0 %}{% for x in xs %}{% set a = 1 %}{% else %}{{ a }}{% endfor %}",
+    "a",
+    [
+      "def - refs 0,1,2 variable[declaration]",
+      "def - refs 0,1,2 variable[declaration]",
+      "def 0 refs 0,1,2 variable",
+    ],
+  ],
+  [
+    "a set of a loop variable, then an inner loop of the same name",
+    "{% for x in xs %}{% set b = x %}{% for x in ys %}{{ x }}{% endfor %}{% endfor %}",
+    "x",
+    [
+      "def - refs 0,1 variable[declaration]",
+      "def 0 refs 0,1 variable",
+      "def - refs 2,3 variable[declaration]",
+      "def 2 refs 2,3 variable",
+    ],
+  ],
+]
+
+describe("cases from mutation testing", () => {
+  for (const [title, text, name, expected] of PINNED)
+    test(title, () => expect(occurrences(text, name)).toEqual(expected))
+
+  test("a method on a set variable is no macro", () => {
+    const text = "{% set a = 1 %}{{ a.b() }}"
+    expect(tokenAt(text, text.indexOf("b("))).toBe("none")
+  })
+
+  test("inFor is false before a loop", () => {
+    const analysis = analyze("{% for x in xs %}{% endfor %}")
+    expect(scopeAt(analysis.ast, analysis.model, 0).inFor).toBe(false)
+  })
+
+  test("a parameter's default sees the parameters before it, not itself", () => {
+    const two = "{% macro m(a, b=a) %}{% endmacro %}"
+    const atEnd = starts(two, "a")[1] + 1
+    expect(visibleAt(two, atEnd)).toEqual(["a"])
+    expect(occurrences("{% macro m(a=a) %}{% endmacro %}", "a")).toEqual([
+      "def - refs 0 parameter[declaration]",
+      "def - refs - none",
+    ])
+  })
+})
+
+describe("what Pebble itself would read", () => {
+  /** Pieces without imports, whose aliases are known in the whole template on purpose. */
+  const ORACLE_PIECES = [
+    ...["{% set a = a %}", "{% set b = a %}", "{% set a = b ~ 1 %}", "{% set c = c %}"],
+    ...["{% for a in a %}", "{% for b in a %}", "{% else %}", "{% endfor %}"],
+    ...["{% if a %}", "{% elseif b %}", "{% else %}", "{% endif %}"],
+    ...["{% macro m(a, b=a) %}", "{% macro n(c=b) %}", "{% endmacro %}"],
+    ...[
+      "{% block x %}",
+      "{% endblock %}",
+      '{% embed "e" %}{% block y %}',
+      "{% endblock %}{% endembed %}",
+    ],
+    ...["{% filter upper %}", "{% endfilter %}", "{{ a }}", "{{ b }}", "{{ c }}"],
+  ]
+  const pebbleTemplate = fc
+    .array(fc.constantFrom(...ORACLE_PIECES), { maxLength: 14 })
+    .map((pieces) => pieces.join(""))
+
+  test("each use reads a variable Pebble may give it, and renaming that keeps the use", () => {
+    fc.assert(
+      fc.property(pebbleTemplate, (text) => {
+        const analysis = analyze(text)
+        let runs: Runs
+        try {
+          runs = runPebble(analysis)
+        } catch (e) {
+          if (e instanceof TooManyPaths) return
+          throw e
+        }
+        const resolution = resolveVariables(analysis.ast, analysis.model)
+        const uses: ast.VariableExpr[] = []
+        ast.walk(analysis.ast.body, (node) => {
+          for (const expr of ast.nodeExpressions(node))
+            ast.walkExpr(expr, (e) => {
+              if (e.type === "Variable") uses.push(e)
+            })
+        })
+        for (const e of uses) {
+          const read = runs.reads.get(e.range.start)
+          if (!read) continue
+          const sites = [...read].filter((s) => /^\d+$/.test(s)).map(Number)
+          const v = resolution.variables.get(e)
+          if (v && v.kind !== "loop" && v.kind !== "context")
+            expect(read).toContain(String(v.range?.start))
+          if (sites.length > 0) expect(v).toBeDefined()
+          for (const site of sites) {
+            const symbol = symbolAt(analysis, site)
+            if (symbol?.kind !== "variable") continue
+            expect(localReferences(analysis, symbol, true).map((r) => r.start)).toContain(
+              e.range.start,
+            )
+          }
+        }
+        // Names that write the same entry of the same scope are one variable.
+        const entries = new Map<string, number[]>()
+        for (const [site, written] of runs.writes)
+          for (const entry of written) entries.set(entry, [...(entries.get(entry) ?? []), site])
+        for (const sites of entries.values())
+          expect(new Set(sites.map((s) => resolution.bindings.get(s))).size).toBe(1)
       }),
     )
   })

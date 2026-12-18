@@ -58,9 +58,11 @@ export function typeOfVariable(
   // The controller's variables are the template's, which a macro does not see.
   if (!v) return scope.inMacro ? undefined : provider.externalVariable(name)
   if (v.kind === "loop-variable") {
-    const forNode = [...scope.enclosing]
-      .reverse()
-      .find((s): s is ast.ForStatement => s.type === "For" && s.variable?.name === name)
+    // The loop that introduced this variable: with `{% for row in row.cells %}` inside a loop
+    // over rows, the inner loop's iterable is the outer loop's `row`, not its own.
+    const forNode = scope.enclosing.find(
+      (s): s is ast.ForStatement => s.type === "For" && s.variable?.range.start === v.range?.start,
+    )
     if (!forNode?.iterable) return undefined
     const iterable = typeOfExpression(forNode.iterable, analysis, provider, depth + 1)
     const element = iterable ? provider.elementType(iterable) : undefined

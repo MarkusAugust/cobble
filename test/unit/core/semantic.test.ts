@@ -126,6 +126,8 @@ describe("semantic tokens", () => {
       "x@7:variable[declaration]",
       "x@19:variable",
       "x@29:variable",
+      // On the loop's next round, `y` is what the set after it wrote.
+      "y@36:variable",
       "y@47:variable[declaration]",
       "x@51:variable",
       "y@58:variable",

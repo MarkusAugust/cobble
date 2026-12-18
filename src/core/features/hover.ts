@@ -25,7 +25,7 @@ const VARIABLE_ORIGIN: Record<string, string> = {
   loop: "Loop metadata of the enclosing `for`",
   "loop-variable": "Loop variable of the enclosing `for`",
   "macro-parameter": "Macro parameter",
-  context: "The caller's context (`_context`)",
+  context: "The template's context (`_context`)",
   "import-alias": "Macro namespace from `{% import %}`",
   global: "Global variable",
 }
