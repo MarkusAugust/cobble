@@ -39,6 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `elseif`, as the feature list promises.
 - Typing `{% verbatim %}` inserts `{% endverbatim %}`, like the other block tags. It was left
   out before.
+- Linked editing of block names works in VS Code: typing in `{% block content %}` changes the
+  name in `{% endblock content %}` too. The word pattern the server sent used `\p{L}`, which
+  VS Code reads without the Unicode flag, so no name matched and the edit stopped at once.
 - `new ModelAndView("view", "name", value)` gives the template that attribute.
 - A `void` `@ModelAttribute` method that adds to the `Model`, as in a `@ControllerAdvice`, adds
   those attributes, to every template when it is in a `@ControllerAdvice`.

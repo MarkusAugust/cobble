@@ -21,6 +21,13 @@ export function autoCloseTag(analysis: Analysis, offset: number): string | null 
   return result
 }
 
+/**
+ * The word a linked block name may be, for the client's `wordPattern`. VS Code's language client
+ * compiles it with `new RegExp(pattern)` and no flags, so `\p{L}` would mean a literal `p{L}` and
+ * no real name would match. Letters outside ASCII are given as a range instead.
+ */
+export const LINKED_NAME_PATTERN = "[A-Za-z_\\u00AA-\\uFFFF][\\w\\u00AA-\\uFFFF]*"
+
 /** Ranges that should be edited together: the names of `{% block x %}` and `{% endblock x %}`. */
 export function linkedEditingRanges(
   analysis: Analysis,

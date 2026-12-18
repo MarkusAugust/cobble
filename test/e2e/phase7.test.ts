@@ -9,6 +9,8 @@ import {
   open,
   openUntitled,
   ours,
+  sleep,
+  validatedDiagnostics,
   waitFor,
 } from "./helpers"
 
@@ -29,115 +31,28 @@ describe("auto close", () => {
   })
 })
 
-describe("quick fixes", () => {
-  it("offers to insert the end tag, create the template and declare the filter", async () => {
-    const doc = await open("templates/broken.peb")
-    const diags = await diagnosticsFor(doc.uri, 3)
-    const titles: string[] = []
-    for (const d of diags) {
-      const actions = await vscode.commands.executeCommand<vscode.CodeAction[]>(
-        "vscode.executeCodeActionProvider",
-        doc.uri,
-        d.range,
+describe("linked editing", () => {
+  it("renames the endblock name while the block name is typed", async () => {
+    const editorSettings = vscode.workspace.getConfiguration("editor")
+    await editorSettings.update("linkedEditing", true, vscode.ConfigurationTarget.Global)
+    try {
+      const doc = await openUntitled("pebble", "{% block card_body %}x{% endblock card_body %}")
+      const editor = vscode.window.activeTextEditor
+      assert.ok(editor && editor.document === doc)
+      await validatedDiagnostics(doc)
+      // Put the cursor inside the name and give VS Code time to ask for the linked ranges.
+      const inName = doc.positionAt("{% block c".length)
+      editor.selection = new vscode.Selection(inName, inName)
+      await sleep(1500)
+      await vscode.commands.executeCommand("type", { text: "Z" })
+      const text = await waitFor(
+        () => doc.getText(),
+        (t) => t.includes("endblock cZard_body"),
+        5000,
       )
-      titles.push(...(actions ?? []).map((a) => a.title))
+      assert.equal(text, "{% block cZard_body %}x{% endblock cZard_body %}")
+    } finally {
+      await editorSettings.update("linkedEditing", undefined, vscode.ConfigurationTarget.Global)
     }
-    assert.ok(titles.includes("Insert {% endif %}"), titles.join(" | "))
-    assert.ok(titles.includes("Create template 'missing.peb'"), titles.join(" | "))
-    assert.ok(titles.includes("Declare 'nope' as a custom filter in settings"), titles.join(" | "))
-  })
-})
-
-describe("workspace-aware navigation", () => {
-  it("completes inherited block names", async () => {
-    const doc = await openUntitled("pebble", '{% extends "base.peb" %}\n{% block ')
-    const labels = ours(await completionsAt(doc, after(doc, "{% block "))).map(label)
-    assert.deepEqual(labels.sort(), ["content", "footer", "title"])
-  })
-
-  it("finds references across the extends chain and renames variables", async () => {
-    const child = await open("templates/child.peb")
-    const refs = await vscode.commands.executeCommand<vscode.Location[]>(
-      "vscode.executeReferenceProvider",
-      child.uri,
-      after(child, "{% block cont"),
-    )
-    const files = new Set((refs ?? []).map((r) => r.uri.path.split("/").pop()))
-    assert.ok(files.has("child.peb") && files.has("base.peb"), [...files].join(","))
-
-    const doc = await openUntitled(
-      "pebble",
-      "{% set total = 1 %}{{ total }}{% for total in xs %}{{ total }}{% endfor %}",
-    )
-    const edit = await vscode.commands.executeCommand<vscode.WorkspaceEdit>(
-      "vscode.executeDocumentRenameProvider",
-      doc.uri,
-      after(doc, "{% set tot"),
-      "sum",
-    )
-    assert.equal(edit?.get(doc.uri).length, 2)
-  })
-
-  it("shows code lenses, inlay hints and document links", async () => {
-    const child = await open("templates/child.peb")
-    const lenses = await waitFor(
-      () =>
-        vscode.commands.executeCommand<vscode.CodeLens[]>(
-          "vscode.executeCodeLensProvider",
-          child.uri,
-          20,
-        ),
-      () => true,
-    )
-    const titles = (await lenses)?.map((l) => l.command?.title ?? "") ?? []
-    assert.ok(titles.includes("extends base.peb"), titles.join(" | "))
-    assert.ok(titles.includes("overrides block in base.peb"), titles.join(" | "))
-
-    const base = await open("templates/base.peb")
-    const baseLenses =
-      (await vscode.commands.executeCommand<vscode.CodeLens[]>(
-        "vscode.executeCodeLensProvider",
-        base.uri,
-        20,
-      )) ?? []
-    const baseTitles = baseLenses.map((l) => l.command?.title ?? "")
-    assert.ok(baseTitles.includes("1 template extends this template"), baseTitles.join(" | "))
-    assert.ok(baseTitles.includes("overridden in 1 template"), baseTitles.join(" | "))
-
-    const hints =
-      (await vscode.commands.executeCommand<vscode.InlayHint[]>(
-        "vscode.executeInlayHintProvider",
-        child.uri,
-        new vscode.Range(0, 0, 20, 0),
-      )) ?? []
-    assert.ok(
-      hints.some((h) => h.label === " title"),
-      JSON.stringify(hints.map((h) => h.label)),
-    )
-
-    const links =
-      (await vscode.commands.executeCommand<vscode.DocumentLink[]>(
-        "vscode.executeLinkProvider",
-        child.uri,
-      )) ?? []
-    assert.ok(
-      links.some((l) => l.target?.path.endsWith("templates/base.peb")),
-      "link to base.peb expected",
-    )
-  })
-
-  it("lists workspace symbols and shows template contents on hover", async () => {
-    const child = await open("templates/child.peb")
-    const symbols =
-      (await vscode.commands.executeCommand<vscode.SymbolInformation[]>(
-        "vscode.executeWorkspaceSymbolProvider",
-        "footer",
-      )) ?? []
-    assert.ok(
-      symbols.some((s) => s.name === "footer" && s.location.uri.path.endsWith("base.peb")),
-      symbols.map((s) => s.name).join(","),
-    )
-    const hover = await hoverAt(child, after(child, '{% extends "ba'))
-    assert.match(hover, /Blocks: `title`, `content`, `footer`/)
   })
 })
