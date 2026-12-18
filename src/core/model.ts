@@ -178,43 +178,43 @@ interface Frame {
   slots: Map<string, VariableBinding>
 }
 
-/** A variable expression read in a loop body, which the next round may read differently. */
-interface Use {
-  expr?: ast.VariableExpr
-  v?: VariableInScope
-  /** The depth of the scope it was found in, or -1. */
-  depth: number
-}
-
 /**
  * A for loop being walked. Pebble pushes one scope for all its rounds, so a name set late in the
  * body is what a use earlier in the body reads on the next round.
  */
 interface Loop {
   frame: Frame
-  /** The loop variable and `loop`, which each round puts again before the body. */
-  fresh: Set<string>
   /** How many macros are open around it: uses inside a macro defined in the loop don't count. */
   macros: number
-  uses: Map<string, Use[]>
-  /**
-   * Sets in the body that made a new variable, by name: on the next round they change the
-   * variable that exists by then, if one does.
-   */
-  sets: Map<string, VariableBinding[]>
-  /**
-   * Names the body set in scopes outside the loop, with the outermost depth: with the names in
-   * the loop's own scope, the only ones the next round can read differently.
-   */
-  outside: Map<string, number>
+  /** Once closed, the loop around it in the same macro, whose rounds include its own. */
+  closedInto?: Loop | null
+  /** Groups with uses not found yet that a set in the body may answer at the end. */
+  open: Group[]
+}
+
+/**
+ * The uses and sets of one name in a loop body that the next round may tie to a later set of
+ * that name. A set that reaches the loop merges them into its variable; at the end of the loop,
+ * uses not found are what that set wrote.
+ */
+interface Group {
+  loop: Loop
+  /** Variable expressions that found nothing on the first round. */
+  uses: ast.VariableExpr[]
+  binding?: VariableBinding
+  /** Set when folded into another group. */
+  into?: Group
 }
 
 /** What `scopeAt` gives, gathered where the walk passes the offset. */
 interface Snapshot {
   variables: Map<string, VariableInScope>
   enclosing: ast.Statement[]
-  /** The loops around the offset, whose later sets the next round sees there. */
-  loops: Set<Loop>
+  /** The loops around the offset still open, innermost last. */
+  loops: Loop[]
+  macros: number
+  /** Names only the next round makes visible at the offset, with the loop that first did. */
+  later: Map<string, Loop>
 }
 
 /** Whether `a` is set further on in the template than `b`. */
@@ -274,6 +274,8 @@ class ScopeWalk {
   /** Where the innermost macro's scope is, below which nothing is visible. */
   private readonly locals: number[] = [0]
   private readonly loops: Loop[] = []
+  /** By name, the groups of the loops still open, innermost last. */
+  private readonly groups = new Map<string, Group[]>()
   private readonly enclosing: ast.Statement[] = []
   private macros = 0
   /** Every change to a frame, with what it replaced, so branches can be undone. */
@@ -343,7 +345,7 @@ class ScopeWalk {
   }
 
   private probing(node: ast.Node): boolean {
-    return this.offset !== undefined && !this.snapshot && inside(node, this.offset)
+    return this.offset !== undefined && inside(node, this.offset)
   }
 
   /** Makes every merged binding point at the one that stands for it. */
@@ -457,27 +459,16 @@ class ScopeWalk {
       holder ??
       (innermostLocal > 0 ? this.frames[innermostLocal] : this.frames[this.frames.length - 1])
     const existing = holder?.vars.get(name.name)
-    // Setting `loop` or `_context` makes a variable of its own: the built-in has no name to
-    // rename with it.
-    const joined =
-      existing?.binding && existing.kind !== "loop" && existing.kind !== "context"
-        ? existing.binding
-        : undefined
-    const binding = find(joined ?? target.slots.get(name.name) ?? { sites: [] })
+    // The variable this scope has had by that name. `loop` and `_context` have none, so setting
+    // them makes a variable of its own: the built-in has no name to rename with it.
+    const binding = find(target.slots.get(name.name) ?? { sites: [] })
     target.slots.set(name.name, binding)
     binding.sites.push(name.range)
     this.resolution.bindings.set(name.range.start, binding)
     this.put(target, { name: name.name, kind: "set", range: name.range, binding })
-    const loop = this.loops[this.loops.length - 1]
-    if (loop && loop.macros === this.macros) {
-      if (target.depth < loop.frame.depth)
-        loop.outside.set(name.name, Math.min(target.depth, loop.outside.get(name.name) ?? Infinity))
-      if (!existing) {
-        const sets = loop.sets.get(name.name)
-        if (sets) sets.push(binding)
-        else loop.sets.set(name.name, [binding])
-      }
-    }
+    this.wrote(name.name, binding, target.depth)
+    // A set that made a new variable finds the one that exists by the next round.
+    if (!existing) this.join(name.name, binding)
   }
 
   private resolveExpr(expr: ast.Expr | null | undefined): void {
@@ -489,12 +480,13 @@ class ScopeWalk {
       const v = holder?.vars.get(e.name)
       if (v) this.resolution.variables.set(e, v)
       const loop = this.loops[this.loops.length - 1]
-      if (loop && loop.macros === this.macros) {
-        const uses = loop.uses.get(e.name)
-        const use = { expr: e, v, depth: holder?.depth ?? -1 }
-        if (uses) uses.push(use)
-        else loop.uses.set(e.name, [use])
-      }
+      // Found in a scope inside the innermost loop, or the loop's own variable, which each round
+      // puts again: the next round finds the same.
+      if (!loop || (holder && holder.depth > loop.frame.depth)) return
+      if (v?.kind === "loop-variable" || v?.kind === "loop") return
+      if (v) {
+        if (v.binding) this.join(e.name, v.binding)
+      } else this.join(e.name, undefined, e)
     })
   }
 
@@ -517,71 +509,116 @@ class ScopeWalk {
     this.snapshot = {
       variables,
       enclosing: [...this.enclosing],
-      loops: new Set(this.loops.filter((l) => l.macros === this.macros)),
+      loops: this.loops.filter((l) => l.macros === this.macros),
+      macros: this.macros,
+      later: new Map(),
+    }
+  }
+
+  /** The open loop a group's uses belong to now, or undefined once its macro has ended. */
+  private loopOf(group: Group): Loop | undefined {
+    let loop: Loop | null | undefined = group.loop
+    while (loop?.closedInto !== undefined) loop = loop.closedInto
+    if (loop) group.loop = loop
+    return loop ?? undefined
+  }
+
+  /** Adds a use or a set of `name` to the group of the innermost loop. */
+  private join(name: string, binding?: VariableBinding, use?: ast.VariableExpr): void {
+    const loop = this.loops[this.loops.length - 1]
+    if (!loop || loop.macros !== this.macros) return
+    let groups = this.groups.get(name)
+    if (!groups) {
+      groups = []
+      this.groups.set(name, groups)
+    }
+    let top = groups[groups.length - 1]
+    if (!top || this.loopOf(top) !== loop) {
+      top = { loop, uses: [] }
+      groups.push(top)
+    }
+    if (binding) {
+      if (top.binding) this.merge(top.binding, binding)
+      top.binding = find(top.binding ?? binding)
+    }
+    if (use) {
+      if (top.uses.length === 0) loop.open.push(top)
+      top.uses.push(use)
     }
   }
 
   /**
-   * At the end of a loop body: a use before a set of the same name in the body reads, on the
-   * next round, what that set wrote. Uses that are still open pass on to the loop around.
+   * `name` was set, or imported, into the scope at `depth`. The loops whose scope is that one or
+   * inside it read it on their next round, so their groups for the name become one, with it.
+   */
+  private wrote(name: string, binding: VariableBinding | undefined, depth: number): void {
+    const snapshot = this.snapshot
+    const around = snapshot?.loops[snapshot.loops.length - 1]
+    if (snapshot && around && snapshot.macros === this.macros && depth <= around.frame.depth) {
+      // As for a use there: the last set in the innermost loop that reaches it.
+      const v = this.holder(name)?.vars.get(name)
+      const first = snapshot.later.get(name)
+      if (v && (first ? first === around : !snapshot.variables.has(name))) {
+        snapshot.variables.set(name, v)
+        snapshot.later.set(name, around)
+      }
+    }
+    const groups = this.groups.get(name)
+    if (!groups || !binding) return
+    let folded: Group | undefined
+    while (groups.length > 0) {
+      const top = groups[groups.length - 1]
+      const loop = this.loopOf(top)
+      if (!loop) {
+        groups.pop()
+        continue
+      }
+      if (loop.macros !== this.macros || loop.frame.depth < depth) break
+      groups.pop()
+      if (!folded) folded = top
+      else {
+        // `folded` is inside `top`'s loop: keep the outer group, with both groups' uses.
+        if (folded.binding && top.binding) this.merge(folded.binding, top.binding)
+        top.binding = find(top.binding ?? folded.binding ?? binding)
+        if (top.uses.length < folded.uses.length) [top.uses, folded.uses] = [folded.uses, top.uses]
+        top.uses.push(...folded.uses)
+        folded.uses = []
+        folded.into = top
+        if (top.uses.length > 0) this.loopOf(top)?.open.push(top)
+        folded = top
+      }
+    }
+    if (!folded) return
+    this.merge(folded.binding ?? binding, binding)
+    folded.binding = find(binding)
+    groups.push(folded)
+    // Its uses that found nothing are what this set wrote, at the end of the loop it is in now.
+    if (folded.uses.length > 0) this.loopOf(folded)?.open.push(folded)
+  }
+
+  /**
+   * At the end of a loop body: uses that found nothing read, on the next round, what a later set
+   * in the body wrote. The loop's groups then belong to the loop around it.
    */
   private closeLoop(loop: Loop): void {
-    // Only the names in the loop's scope or set outside it can read differently next round, so
-    // the work does not grow with the names inner loops set in their own scopes.
-    const names: string[] = []
-    for (const [name, v] of loop.frame.vars) if (v) names.push(name)
-    for (const name of loop.outside.keys()) if (!loop.frame.vars.get(name)) names.push(name)
-    for (const name of names) {
+    for (const group of loop.open) {
+      if (group.into || group.uses.length === 0 || this.loopOf(group) !== loop) continue
+      const name = group.uses[0].name
       const holder = this.holder(name)
       const now = holder?.vars.get(name)
-      if (!holder || !now) continue
-      // Each round puts the loop variable and `loop` again before the body.
-      if (holder === loop.frame && loop.fresh.has(name)) continue
-      for (const use of loop.uses.get(name) ?? []) {
-        // Found in a scope inside the loop, which the next round makes again.
-        if (use.depth > loop.frame.depth) continue
-        if (!use.v) {
-          use.v = now
-          use.depth = holder.depth
-          if (use.expr) this.resolution.variables.set(use.expr, now)
-        } else if (use.v !== now) this.merge(use.v.binding, now.binding)
+      if (!holder || !now || holder.depth > loop.frame.depth) continue
+      for (const use of group.uses) this.resolution.variables.set(use, now)
+      group.uses = []
+      if (now.binding) {
+        if (group.binding) this.merge(group.binding, now.binding)
+        group.binding = find(now.binding)
       }
-      // A set that made a new variable finds this one on the next round and changes it.
-      for (const made of loop.sets.get(name) ?? []) this.merge(made, now.binding)
-      const snapshot = this.snapshot
-      if (snapshot?.loops.has(loop) && !snapshot.variables.has(name))
-        snapshot.variables.set(name, now)
     }
+    loop.open = []
     const parent = this.loops[this.loops.length - 1]
-    if (!parent || parent.macros !== loop.macros) return
-    // Merged smaller into larger, so a use passes from loop to loop only a few times.
-    if (loop.uses.size > parent.uses.size) [loop.uses, parent.uses] = [parent.uses, loop.uses]
-    for (const [name, uses] of loop.uses) {
-      const open = uses.filter((u) => u.depth < loop.frame.depth)
-      if (open.length === 0) continue
-      const target = parent.uses.get(name)
-      if (!target) parent.uses.set(name, open)
-      else if (target.length >= open.length) target.push(...open)
-      else {
-        open.push(...target)
-        parent.uses.set(name, open)
-      }
-    }
-    if (loop.sets.size > parent.sets.size) [loop.sets, parent.sets] = [parent.sets, loop.sets]
-    for (const [name, sets] of loop.sets) {
-      const target = parent.sets.get(name)
-      if (!target) parent.sets.set(name, sets)
-      else if (target.length >= sets.length) target.push(...sets)
-      else {
-        sets.push(...target)
-        parent.sets.set(name, sets)
-      }
-    }
-    if (loop.outside.size > parent.outside.size)
-      [loop.outside, parent.outside] = [parent.outside, loop.outside]
-    for (const [name, depth] of loop.outside)
-      if (depth < parent.frame.depth)
-        parent.outside.set(name, Math.min(depth, parent.outside.get(name) ?? Infinity))
+    loop.closedInto = parent && parent.macros === loop.macros ? parent : null
+    const snapshot = this.snapshot
+    if (snapshot?.loops[snapshot.loops.length - 1] === loop) snapshot.loops.pop()
   }
 
   /**
@@ -624,14 +661,18 @@ class ScopeWalk {
     for (const [frame, names] of others)
       for (const [name, { before, after }] of names) {
         const current = frame.vars.get(name)
-        if (after && (current === before || later(after, current))) this.put(frame, after)
+        if (after && (current === before || later(after, current))) {
+          this.put(frame, after)
+          // The other branch's set, which loops around read on their next round as well.
+          this.wrote(name, after.binding, frame.depth)
+        }
       }
   }
 
   private body(nodes: ast.Node[], probe: boolean): void {
     const offset = this.offset as number
     for (const node of nodes) {
-      if (probe && !this.snapshot) {
+      if (probe) {
         if (offset <= node.range.start) this.capture()
         else if (inside(node, offset)) {
           this.node(node, true)
@@ -652,7 +693,7 @@ class ScopeWalk {
       this.resolve(node)
       return
     }
-    if (probe && !this.snapshot) this.enclosing.push(node)
+    if (probe) this.enclosing.push(node)
     const inHeader = probe && offset < node.openRange.end
     switch (node.type) {
       case "Set":
@@ -678,25 +719,23 @@ class ScopeWalk {
         const loop = () => {
           const frame = this.push(false)
           if (node.variable) {
-            this.introduce(frame, {
-              name: node.variable.name,
-              kind: "loop-variable",
-              range: node.variable.range,
-            })
+            // Pebble puts `loop` first, so a loop variable named `loop` hides it.
             this.introduce(frame, {
               name: "loop",
               kind: "loop",
               range: node.tagRange,
               detail: "loop.index, loop.length, loop.first, loop.last, loop.revindex",
             })
+            this.introduce(frame, {
+              name: node.variable.name,
+              kind: "loop-variable",
+              range: node.variable.range,
+            })
           }
           const record: Loop = {
             frame,
-            fresh: new Set(node.variable ? [node.variable.name, "loop"] : []),
             macros: this.macros,
-            uses: new Map(),
-            sets: new Map(),
-            outside: new Map(),
+            open: [],
           }
           this.loops.push(record)
           this.body(node.body, inBody)
@@ -753,7 +792,6 @@ class ScopeWalk {
       }
       case "Embed":
         this.resolve(node)
-        if (inHeader) this.capture()
         this.push(false)
         this.body(node.body, probe)
         this.pop()
@@ -765,13 +803,18 @@ class ScopeWalk {
         if (!node.alias || !imp) return
         const frame = this.frames[this.frames.length - 1]
         // Imported in a loop, a macro or an embed: put into the scope it runs in, from here on.
-        if (this.nestedImports.has(node)) {
-          this.introduce(frame, this.aliasOf(imp))
-        } else {
+        if (this.nestedImports.has(node)) this.introduce(frame, this.aliasOf(imp))
+        else {
           // Known everywhere, but from here on it is the import again, whatever was set before.
           const binding = this.resolution.bindings.get(node.alias.range.start)
           this.put(frame, { ...this.aliasOf(imp), binding })
         }
+        // A use before it in a loop body reads it on the next round.
+        this.wrote(
+          node.alias.name,
+          this.resolution.bindings.get(node.alias.range.start),
+          frame.depth,
+        )
         return
       }
       default: {

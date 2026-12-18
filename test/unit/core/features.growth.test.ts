@@ -155,6 +155,25 @@ const CASES: [string, () => unknown, () => unknown][] = [
       ),
     ),
   ] as [string, () => unknown, () => unknown],
+  // Loops nested 48 and then 480 deep: the end of each loop does only what its own body asks.
+  ...Object.entries({
+    "one name found nowhere, used in every loop": (d: number) =>
+      `${"{% for x in xs %}{{ u }}".repeat(d)}${"{% endfor %}".repeat(d)}`,
+    "a new name used and set in every loop": (d: number) =>
+      `${many(d, (i) => `{% for x in xs %}{{ u${i} }}{% set s${i} = 1 %}`)}${"{% endfor %}".repeat(d)}`,
+    "one name set after every inner loop": (d: number) =>
+      `${"{% for x in xs %}".repeat(d)}{% set t = 1 %}${"{% endfor %}{% set t = 1 %}".repeat(d - 1)}{% endfor %}`,
+    "one name used, then set, in every loop": (d: number) =>
+      `${"{% for x in xs %}{{ t }}{% set t = 1 %}".repeat(d)}${"{% endfor %}".repeat(d)}`,
+    "one name set in the innermost loop, used in every loop": (d: number) =>
+      `${"{% for x in xs %}{{ t }}".repeat(d)}{% set t = 1 %}${"{% endfor %}".repeat(d)}`,
+    "outer names each set in a loop of their own": (d: number) =>
+      `${many(d, (i) => `{% set o${i} = 0 %}`)}${many(d, (i) => `{% for x in xs %}{% set o${i} = 1 %}`)}${"{% endfor %}".repeat(d)}`,
+  }).map(([shape, build]): [string, () => unknown, () => unknown] => [
+    `the variables of loops nested 10 times as deep: ${shape}`,
+    prepared(build(48), "", (a) => resolveVariables(a.ast, a.model)),
+    prepared(build(480), "", (a) => resolveVariables(a.ast, a.model)),
+  ]),
   [
     "the variables of a macro with many imports",
     ...([200, 2000].map((n) =>
