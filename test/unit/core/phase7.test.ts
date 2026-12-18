@@ -6,6 +6,8 @@ import {
   completions,
   diagnostics,
   LINKED_NAME_PATTERN,
+  LINKED_STRING_NAME_PATTERN,
+  linkedEditing,
   linkedEditingRanges,
   TemplateGraph,
 } from "../../../src/core"
@@ -43,13 +45,48 @@ describe("auto close", () => {
       linkedEditingRanges(cursor("{% block content %}x{% endblock %}§").analysis, 10),
     ).toBeNull()
   })
-  test("the word pattern for linked editing matches whole block names without the u flag", () => {
-    // VS Code's language client builds the pattern with `new RegExp(pattern)`, with no flags.
-    // Linked editing stops as soon as the typed name no longer matches it as a whole.
+  test("the word pattern for linked editing matches every block name the lexer reads", () => {
+    // VS Code's language client builds the pattern with `new RegExp(pattern)`, with no flags, and
+    // stops linking as soon as an edited name no longer matches it as a whole.
     const word = new RegExp(`^(?:${LINKED_NAME_PATTERN})$`)
-    for (const name of ["content", "card_body", "cZard_body", "b2", "_x", "blokk_æøå", "café"])
+    const lexerName = /^[\p{L}_][\p{L}\p{N}_]*$/u
+    for (const name of ["a", "content", "card_body", "b2", "_x", "blokk_æøå", "日本語", "Ωmega"])
       expect(word.test(name)).toBe(true)
-    for (const name of ["", "2b", "a b", "a-b", "a%}", "{%"]) expect(word.test(name)).toBe(false)
+    for (const name of ["µx", "ª", "x²", "x٣", "𝒜bc", "a𝒜", "𠀀"])
+      expect(word.test(name)).toBe(true)
+    for (const name of ["", "2b", "a b", "a\u00a0b", "a-b", "a%}", "{%", "$x", 'a"'])
+      expect(word.test(name)).toBe(false)
+    // No name the lexer reads may stop the linking.
+    for (let cp = 0; cp < 0x30000; cp += cp < 0x3000 ? 1 : 97) {
+      const ch = String.fromCodePoint(cp)
+      for (const name of [ch, `a${ch}`])
+        if (lexerName.test(name)) expect([name, word.test(name)]).toEqual([name, true])
+    }
+  })
+  test("a block name written as a string links only its inside", () => {
+    const at = (src: string) => {
+      const c = cursor(src)
+      const linked = linkedEditing(c.analysis, c.offset)
+      return (
+        linked && {
+          names: linked.ranges.map((r) => c.analysis.text.slice(r.start, r.end)),
+          pattern: linked.wordPattern,
+        }
+      )
+    }
+    expect(at('{% block "my-bl§ock" %}x{% endblock "my-block" %}')).toEqual({
+      names: ["my-block", "my-block"],
+      pattern: LINKED_STRING_NAME_PATTERN,
+    })
+    // Mixed forms keep the quotes and stop linking when the name stops being a plain name.
+    expect(at('{% block con§tent %}x{% endblock "content" %}')).toEqual({
+      names: ["content", "content"],
+      pattern: LINKED_NAME_PATTERN,
+    })
+    expect(at("{% block con§tent %}x{% endblock content %}")?.pattern).toBe(LINKED_NAME_PATTERN)
+    const quoted = new RegExp(`^(?:${LINKED_STRING_NAME_PATTERN})$`)
+    for (const name of ["my-block", "a b", "", "æ%}"]) expect(quoted.test(name)).toBe(true)
+    for (const name of ['a"b', "a'b", "a\nb"]) expect(quoted.test(name)).toBe(false)
   })
 })
 
