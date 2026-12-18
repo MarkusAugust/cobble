@@ -28,6 +28,14 @@ picks up changed custom tags and new workspace folders straight away.
     `m += mapOf(…)` on a local map;
   - `putAll(…)` in a handler gives the map's keys, whatever map it is called on, as `put(…)`
     already does, so `model.putAll(…)` on a `ModelMap` counts and so does `other.putAll(…)`;
+  - `new ModelMap("printable", printable)` holds that attribute, along with what
+    `.addAttribute(…)`, `.addAllAttributes(…)` or `.mergeAttributes(…)` add to it;
+  - a map filled by Java's double-brace initialisation, `new HashMap<>() {{ put("k", v); }}`,
+    by Kotlin's `buildMap { put("k", v); this["j"] = w }`, or in `.apply { … }` or
+    `.also { it.put(…) }`, gives those keys, and `Pair("k", v)` counts as an entry beside
+    `"k" to v`;
+  - in Kotlin, `ModelAndView("v").apply { addObject("k", v) }`, `model.apply { addAttribute(…) }`
+    and `with(model) { addAttribute(…) }` add their attributes;
   - named arguments are read, as in Ktor's `PebbleContent(template = "index.peb", model = …)` and
     Javalin's `ctx.render(filePath = "index.peb", model = …)`.
 

@@ -81,6 +81,30 @@ const SHAPES: Record<string, (n: number) => string> = {
       (i) =>
         `@Controller\nclass C${i} {\n  @GetMapping("/${i}") String h(Model model) { model.addAttribute("a${i}", 1); return "v"; }\n}\n`,
     ),
+  "many puts in a buildMap": (n) =>
+    kotlin(
+      `    model.addAllAttributes(buildMap<String, Any> {\n${numbered(n, (i) => `      put("k${i}", ${i})\n      this["j${i}"] = ${i}\n`)}    })\n`,
+    ),
+  "many puts in a double-brace map": (n) =>
+    java(
+      `    model.addAllAttributes(new HashMap<String, Object>() {{\n${numbered(n, (i) => `      put("k${i}", ${i});\n`)}    }});\n`,
+    ),
+  "a long ModelMap chain": (n) =>
+    java(
+      `    ModelMap m = new ModelMap("a", 1)${numbered(n, (i) => `.addAttribute("k${i}", ${i})`)};\n    model.addAllAttributes(m);\n`,
+    ),
+  "many attributes added in with and apply blocks": (n) =>
+    kotlin(
+      numbered(
+        n,
+        (i) =>
+          `    with(model) { addAttribute("w${i}", ${i}) }\n    model.apply { addAttribute("p${i}", Pair("x", 1)) }\n`,
+      ),
+    ),
+  "many Pair entries": (n) =>
+    kotlin(
+      `    model.addAllAttributes(linkedMapOf(${numbered(n, (i) => `Pair("k${i}", ${i}), `)}"z" to 0))\n`,
+    ),
   "many Kotlin pairs after comments": (n) =>
     kotlin(
       `    model.addAllAttributes(mapOf(${numbered(n, (i) => `/* c */ "a${i}" to ${i}, `)}"z" to 0))\n`,
