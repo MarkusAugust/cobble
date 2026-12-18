@@ -60,7 +60,9 @@ const VERBATIM_END = /\{%(-)?\s*endverbatim\s*(-)?%\}/g
 const NAME = /^[\p{L}_][\p{L}\p{N}_]*/u
 const LONG = /^[0-9]+L/
 const NUMBER = /^[0-9]+(?:\.[0-9]+)?/
-const WHITESPACE = /^\s+/
+const WHITESPACE = /\s+/y
+const PRINT_CLOSE = /^(-)?\}\}/
+const EXECUTE_CLOSE = /^(-)?%\}/
 const PUNCTUATION = "()[]{}?:.,|="
 const WORD_OPERATORS = ["is not", "contains", "equals", "not", "and", "or", "is"]
 const SYMBOL_OPERATORS = ["==", "!=", "<=", ">=", "..", "~", "+", "-", "*", "/", "%", "<", ">", "|"]
@@ -72,11 +74,10 @@ const SYMBOL_OPERATOR_RE = new RegExp(
   `^(?:${SYMBOL_OPERATORS.map((o) => o.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`,
 )
 
-/** What may come after a string literal: a close delimiter, an operator, punctuation or a keyword. */
-const STRING_FOLLOWER = new RegExp(
-  `\\s*(?:-?\\}\\}|-?%\\}|[)\\]},:?.\\[|]|(?:with|as|import|only|${WORD_OPERATORS.join("|")})(?![\\p{L}\\p{N}_])|${SYMBOL_OPERATOR_RE.source.slice(1)})`,
-  "uy",
-)
+const UNARY_OPERATORS = new Set(["not", "+", "-"])
+/** Words that may follow an operand in a built-in tag, as in `{% import "x" as y %}`. */
+const TAG_WORDS = new Set(["with", "as", "import"])
+const OPENER: Record<string, string> = { ")": "(", "]": "[", "}": "{" }
 
 type State = "print" | "execute" | "interpolation"
 
@@ -98,11 +99,15 @@ class Lexer {
   private stringDepth = 0
   /**
    * What earlier scans found out about strings that would open at a position: they run to the
-   * end of the text, or they close but get cut anyway. A later string opening there is cut
-   * without scanning it again, which keeps lexing linear. See `lexString`.
+   * end of the text, or they close but get cut anyway in a block with the close delimiter
+   * stored. A later string opening there is cut without scanning it again, which keeps lexing
+   * linear. See `lexString`.
    */
   private readonly reachesEnd = { '"': new Set<number>(), "'": new Set<number>() }
-  private readonly cutAfterClose = { '"': new Set<number>(), "'": new Set<number>() }
+  private readonly cutAfterClose = {
+    '"': new Map<number, string>(),
+    "'": new Map<number, string>(),
+  }
   /**
    * Characters scanned for strings that were then cut and scanned again. Past the budget the
    * lexer stops cutting and follows Pebble's rules, so lexing stays linear whatever the input.
@@ -269,98 +274,80 @@ class Lexer {
    * interpolation). Returns true when the close was found.
    */
   private lexExpressionTokens(state: State, out: Token[]): boolean {
-    const closeRe = state === "print" ? /^(-)?\}\}/ : state === "execute" ? /^(-)?%\}/ : null
+    const close = state === "print" ? "printClose" : state === "execute" ? "executeClose" : null
     // Pebble only recognises the closing delimiter outside brackets. We track curly braces
     // separately so that an unclosed `(` or `[` (a common typo) still lets `}}` end the block,
     // and `%}` always ends a statement, which keeps error recovery local to one block.
     let parenDepth = 0
     let curlyDepth = 0
-    while (this.pos < this.text.length) {
-      const rest = this.text.slice(this.pos)
-      const ws = WHITESPACE.exec(rest)
-      if (ws) {
-        this.pos += ws[0].length
-        continue
-      }
-      if (this.pos >= this.text.length) break
-      const current = this.text.slice(this.pos)
-      if (closeRe && (state === "execute" || curlyDepth === 0)) {
-        const close = closeRe.exec(current)
-        if (close) {
-          const kind = state === "print" ? "printClose" : "executeClose"
-          out.push({
-            kind,
-            value: close[0],
-            start: this.pos,
-            end: this.pos + close[0].length,
-            trim: close[1] === "-",
-          })
-          this.pos += close[0].length
-          return true
-        }
-      } else if (!closeRe && current[0] === "}" && curlyDepth === 0) {
+    for (;;) {
+      this.skipWhitespace()
+      if (this.pos >= this.text.length) return false
+      if (!close && this.text[this.pos] === "}" && curlyDepth === 0) return true
+      const token = this.readToken(state === "execute" || curlyDepth === 0 ? close : null)
+      const { kind, value: ch, start } = token
+      if (kind === close) {
+        out.push(token)
         return true
       }
-      const ch = current[0]
-      let m = WORD_OPERATOR_RE.exec(current)
-      if (m) {
-        const value = m[0].replace(/\s+/g, " ")
-        out.push({ kind: "operator", value, start: this.pos, end: this.pos + m[0].length })
-        this.pos += m[0].length
-        continue
-      }
-      m = SYMBOL_OPERATOR_RE.exec(current)
-      if (m) {
-        out.push({ kind: "operator", value: m[0], start: this.pos, end: this.pos + m[0].length })
-        this.pos += m[0].length
-        continue
-      }
-      m = NAME.exec(current)
-      if (m) {
-        out.push({ kind: "name", value: m[0], start: this.pos, end: this.pos + m[0].length })
-        this.pos += m[0].length
-        continue
-      }
-      m = LONG.exec(current) ?? NUMBER.exec(current)
-      if (m) {
-        out.push({ kind: "number", value: m[0], start: this.pos, end: this.pos + m[0].length })
-        this.pos += m[0].length
-        continue
-      }
-      if (PUNCTUATION.includes(ch)) {
+      if (kind === "punctuation") {
         if (ch === "(" || ch === "[") parenDepth++
         else if (ch === "{") curlyDepth++
         else if (ch === ")" || ch === "]") {
-          if (parenDepth === 0) this.error("E006", `Unexpected '${ch}'`, this.pos, this.pos + 1)
+          if (parenDepth === 0) this.error("E006", `Unexpected '${ch}'`, start, start + 1)
           else parenDepth--
         } else if (ch === "}") {
-          if (curlyDepth === 0) this.error("E006", `Unexpected '${ch}'`, this.pos, this.pos + 1)
+          if (curlyDepth === 0) this.error("E006", `Unexpected '${ch}'`, start, start + 1)
           else curlyDepth--
         }
-        out.push({ kind: "punctuation", value: ch, start: this.pos, end: this.pos + 1 })
-        this.pos += 1
-        continue
+      } else if (kind === "unknown") {
+        this.error("E006", `Unexpected character '${ch}'`, start, token.end)
       }
-      if (ch === "'" || ch === '"') {
-        out.push(this.lexString(ch))
-        continue
-      }
-      // One code point, so a character outside the BMP is not split into its surrogate halves.
-      const unknown = String.fromCodePoint(current.codePointAt(0) as number)
-      const end = this.pos + unknown.length
-      out.push({ kind: "unknown", value: unknown, start: this.pos, end })
-      this.error("E006", `Unexpected character '${unknown}'`, this.pos, end)
-      this.pos = end
+      out.push(token)
     }
-    return false
+  }
+
+  private skipWhitespace() {
+    WHITESPACE.lastIndex = this.pos
+    if (WHITESPACE.test(this.text)) this.pos = WHITESPACE.lastIndex
+  }
+
+  /**
+   * Reads the token at `pos`, which is neither whitespace nor the end of the text. `close` is
+   * the kind of close delimiter that may end the block here, if any.
+   */
+  private readToken(close: "printClose" | "executeClose" | null): Token {
+    const start = this.pos
+    const current = this.text.slice(start)
+    const take = (kind: TokenKind, value: string, length = value.length): Token => {
+      this.pos = start + length
+      return { kind, value, start, end: this.pos }
+    }
+    if (close) {
+      const m = (close === "printClose" ? PRINT_CLOSE : EXECUTE_CLOSE).exec(current)
+      if (m) return { ...take(close, m[0]), trim: m[1] === "-" }
+    }
+    let m = WORD_OPERATOR_RE.exec(current)
+    if (m) return take("operator", m[0].replace(/\s+/g, " "), m[0].length)
+    m = SYMBOL_OPERATOR_RE.exec(current)
+    if (m) return take("operator", m[0])
+    m = NAME.exec(current)
+    if (m) return take("name", m[0])
+    m = LONG.exec(current) ?? NUMBER.exec(current)
+    if (m) return take("number", m[0])
+    const ch = current[0]
+    if (PUNCTUATION.includes(ch)) return take("punctuation", ch)
+    if (ch === "'" || ch === '"') return this.lexString(ch)
+    // One code point, so a character outside the BMP is not split into its surrogate halves.
+    return take("unknown", String.fromCodePoint(current.codePointAt(0) as number))
   }
 
   /**
    * Lexes a string literal. By Pebble's rules a string ends at the next unescaped quote, may span
    * lines, and may contain `}}` or `%}`, so a missing closing quote swallows every tag after it.
    * A string outside an interpolation that contains its block's close delimiter is therefore
-   * lexed again and cut just before that delimiter when it never closes, or when the token after
-   * its closing quote can't follow a string (like `x` in `{{ "a }}<b class="x">`). A valid
+   * lexed again and cut just before that delimiter when it never closes, or when what follows
+   * its closing quote isn't the rest of an expression (see `continuesExpression`). A valid
    * template is never cut.
    *
    * Each string is scanned at most twice, and the second scans have a budget (see `wasted`).
@@ -373,7 +360,7 @@ class Lexer {
       return this.scanString(quote, false).token
     if (
       this.reachesEnd[quote].has(start) ||
-      (!this.customTag && this.cutAfterClose[quote].has(start))
+      (!this.customTag && this.cutAfterClose[quote].get(start) === this.blockClose)
     ) {
       return this.scanString(quote, true).token
     }
@@ -381,8 +368,8 @@ class Lexer {
     const scanned = this.scanString(quote, false)
     if (!scanned.sawClose) return scanned.token
     if (!scanned.token.unterminated) {
-      if (this.canFollowString()) return scanned.token
-      for (const q of scanned.escapedQuotes) this.cutAfterClose[quote].add(q)
+      if (this.continuesExpression()) return scanned.token
+      for (const q of scanned.escapedQuotes) this.cutAfterClose[quote].set(q, this.blockClose)
     }
     this.wasted += this.pos - start
     this.pos = start
@@ -479,11 +466,81 @@ class Lexer {
     return this.text.startsWith(this.blockClose, at)
   }
 
-  /** True when the next token can follow a string literal in an expression or a tag. */
-  private canFollowString(): boolean {
+  /**
+   * True when the text after a string's closing quote reads as the rest of an expression up to
+   * the block's close delimiter, like `, "b") | upper }}`. HTML after a stray quote hardly ever
+   * does: in `{{ "a }}<a href="/x">…`, the string that opens after `/x` either never closes or
+   * is followed by a word. Strings in the rest follow Pebble's rules. What this reads counts
+   * against the budget, so a long run of strings in one tag isn't read again for each of them.
+   */
+  private continuesExpression(): boolean {
     if (this.customTag) return true
-    STRING_FOLLOWER.lastIndex = this.pos
-    return STRING_FOLLOWER.test(this.text)
+    const from = this.pos
+    const diagnostics = this.diagnostics.length
+    this.stringDepth++
+    const continues = this.readsAsExpressionTail()
+    this.stringDepth--
+    this.wasted += this.pos - from
+    this.pos = from
+    this.diagnostics.length = diagnostics
+    return continues
+  }
+
+  /**
+   * Reads tokens after an operand until the close delimiter. Brackets closed without being
+   * opened here belong to the expression around the string, as in `f("a }}", b) }}`.
+   */
+  private readsAsExpressionTail(): boolean {
+    const close = this.blockClose === "}}" ? "printClose" : "executeClose"
+    const brackets: string[] = []
+    /** An operator after an operand, an operand after an operator, a name after `.` or `|`. */
+    let expect: "operator" | "operand" | "name" = "operator"
+    let previous: Token | undefined
+    for (;;) {
+      this.skipWhitespace()
+      if (this.pos >= this.text.length) return false
+      const ch = this.text[this.pos]
+      if ((ch === '"' || ch === "'") && this.reachesEnd[ch].has(this.pos)) return false
+      const inMap = close === "printClose" && brackets.at(-1) === "{"
+      const token = this.readToken(inMap ? null : close)
+      const before = previous
+      previous = token
+      const { kind, value } = token
+      if (kind === close) return brackets.length === 0 && expect === "operator"
+      if (expect === "name") {
+        if (kind !== "name") return false
+        expect = "operator"
+      } else if (expect === "operand") {
+        if (kind === "name" || kind === "number" || kind === "string") expect = "operator"
+        else if (kind === "operator" && UNARY_OPERATORS.has(value)) continue
+        else if (kind === "punctuation" && "([{".includes(value)) brackets.push(value)
+        else if (
+          kind === "punctuation" &&
+          before?.kind === "punctuation" &&
+          before.value === OPENER[value] &&
+          brackets.at(-1) === OPENER[value]
+        ) {
+          // An empty `()`, `[]` or `{}`.
+          brackets.pop()
+          expect = "operator"
+        } else return false
+      } else if (kind === "operator") {
+        if (value === "not") return false
+        expect = value === "|" || value === "is" || value === "is not" ? "name" : "operand"
+      } else if (kind === "punctuation") {
+        if (value === ".") expect = "name"
+        else if (value === "[" || (value === "(" && before?.kind === "name")) {
+          brackets.push(value)
+          expect = "operand"
+        } else if (value === ")" || value === "]" || value === "}") {
+          if (brackets.length > 0 && brackets.pop() !== OPENER[value]) return false
+        } else if (value === "," || value === ":" || value === "?") expect = "operand"
+        else if (value === "=" && before?.kind === "name") expect = "operand"
+        else return false
+      } else if (kind === "name" && close === "executeClose" && TAG_WORDS.has(value)) {
+        expect = "operand"
+      } else return false
+    }
   }
 }
 

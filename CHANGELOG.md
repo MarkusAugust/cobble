@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   follow a string, it ends at that delimiter, so the tags after it keep their highlighting,
   completion and diagnostics. Valid strings that contain `}}` or `%}`, and strings in custom
   tags, are not affected.
+- An unclosed string followed by HTML, as in `<p>{{ "abc }}</p><a href="/x">`, also ends at the
+  tag's `}}` or `%}` now. The text after a stray closing quote has to read as the rest of an
+  expression up to the delimiter, so attribute values that start like one, such as `/x`,
+  `?a=1&b=2` or `.`, no longer make the string swallow the blocks and tags after it.
 - Very deep nesting, such as thousands of `(` or `{% if %}` tags, no longer overflows the stack
   in the language server and leaves the file without any features.
 - An emoji or other character outside the Basic Multilingual Plane in an expression is reported

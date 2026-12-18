@@ -28,6 +28,11 @@ const SHAPES: Record<string, (n: number) => string> = {
   "unclosed interpolation and string": (n) => '#{{") }}'.repeat(n),
   "brace soup with strings": (n) => '}#{{{ "x }}'.repeat(n),
   "nested never-closing strings": (n) => '{{ "a }} #{ "#{ \\"b '.repeat(n),
+  // The lexer reads what follows a closing quote to see whether it is the rest of an expression.
+  "HTML after strings that never close": (n) =>
+    '<p>{{ "a }}</p><a href="/x?a=1&b=2" class="c">{{ b }}</a>\n'.repeat(n),
+  "valid strings with the delimiter in one tag": (n) => `{{ ${'"a }} b" ~ '.repeat(n)}"c" }}`,
+  "expressions that run to the end after a string": (n) => '{{ "a }}" ~ ('.repeat(n),
 }
 
 function fastest(text: string): number {
