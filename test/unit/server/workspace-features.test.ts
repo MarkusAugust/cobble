@@ -196,6 +196,94 @@ describe("templates that extend each other", () => {
   })
 })
 
+describe("macro usages and block overrides at the edges", () => {
+  const lib = "{% macro m() %}{% endmacro %}"
+  const lens = async (files: Record<string, string>, name: string) =>
+    (await workspace(files).codeLenses(name)).map(describeLens)
+
+  test("renaming a macro leaves calls through an alias in another template alone", async () => {
+    const ws = workspace({
+      "lib.peb": lib,
+      "a.peb": '{% from "lib" import m %}{{ m() }}',
+      "b.peb": '{% from "lib" import m as n %}{{ n() }}',
+    })
+    expect((await ws.references("a.peb", "m %}", true)).map(where)).toEqual([
+      "a.peb:0:21-22",
+      "a.peb:0:28-29",
+      "lib.peb:0:9-10",
+      "b.peb:0:21-22",
+    ])
+  })
+
+  test("an import of another template's macro of the same name is not a usage", async () => {
+    expect(
+      await lens(
+        {
+          "lib.peb": lib,
+          "other.peb": lib,
+          "a.peb": '{% import "lib" as t %}{% from "other" import m %}{{ m() }}',
+        },
+        "lib.peb",
+      ),
+    ).toEqual(["0:0 0 usages []"])
+  })
+
+  test("a call found through two names of the same template counts once", async () => {
+    expect(
+      await lens(
+        {
+          "lib.peb": lib,
+          "a.peb": '{% import "lib" as t %}{% import "lib.peb" as t %}{{ t.m() }}',
+        },
+        "lib.peb",
+      ),
+    ).toEqual(["0:0 1 usage [a.peb:0:55-56]"])
+  })
+
+  test("a usage before the import that brings the macro in still counts", async () => {
+    expect(
+      await lens(
+        { "lib.peb": lib, "a.peb": 'abcdefg{{m()}}\n{% from "lib" import m %}' },
+        "lib.peb",
+      ),
+    ).toEqual(["0:0 2 usages [a.peb:1:21-22, a.peb:0:9-10]"])
+  })
+
+  test("a call in the file that defines the macro is a usage", async () => {
+    expect(await lens({ "lib.peb": `${lib}{{ m() }}` }, "lib.peb")).toEqual([
+      "0:0 1 usage [lib.peb:0:32-33]",
+    ])
+  })
+
+  test("a block overrides the nearest template above that has it", async () => {
+    expect(
+      await lens(
+        {
+          "base.peb": "{% block b %}{% endblock %}",
+          "mid.peb": '{% extends "base" %}{% block b %}{% endblock %}',
+          "child.peb": '{% extends "mid" %}{% block b %}{% endblock %}',
+        },
+        "child.peb",
+      ),
+    ).toEqual(["0:0 extends mid.peb (2 levels)", "0:19 overrides block in mid.peb"])
+  })
+
+  test("a template that overrides a block twice counts once, at its first", async () => {
+    expect(
+      await lens(
+        {
+          "base.peb": "{% block b %}{% endblock %}",
+          "child.peb": '{% extends "base" %}{% block b %}{% endblock %}{% block b %}{% endblock %}',
+        },
+        "base.peb",
+      ),
+    ).toEqual([
+      "0:0 1 template extends this template [child.peb:0:0-0]",
+      "0:0 overridden in 1 template [child.peb:0:29-30]",
+    ])
+  })
+})
+
 /** A file of `n` pieces, each made by `piece` from its index. */
 const many = (n: number, piece: (i: number) => string) =>
   Array.from({ length: n }, (_, i) => piece(i)).join("")
