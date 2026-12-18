@@ -828,3 +828,73 @@ describe("what follows a map, and Kotlin's `to` in Java", () => {
     expect(split("f(x -> x > 1, y), z")).toEqual(["f(x -> x > 1, y)", "z"])
   })
 })
+
+describe("names Spring derives from a type, as Conventions does", () => {
+  const typed = (model: JavaModel, view: string) =>
+    model.attributesForView(view).map((a) => `${a.name}:${a.type.raw}`)
+
+  test("Java: collections and arrays take the element's name and List, other types their own", () => {
+    const model = new JavaModel([
+      parseJava(
+        [
+          "package a;",
+          "@Controller",
+          "class C {",
+          "  @ModelAttribute public List<Category> categoryNav() { return null; }",
+          "  @ModelAttribute public Set<? extends Tag> tags() { return null; }",
+          "  @ModelAttribute public Product[] featured() { return null; }",
+          "  @ModelAttribute public int[] counts() { return null; }",
+          "  @ModelAttribute public URL homepage() { return null; }",
+          "  @ModelAttribute public SiteSettings settings() { return null; }",
+          "  @ModelAttribute public Page<Order> orders() { return null; }",
+          "  @ModelAttribute public Mono<Account> account() { return null; }",
+          "  @ModelAttribute public List rawList() { return null; }",
+          "  @ModelAttribute public List<?> anyList() { return null; }",
+          '  @GetMapping("/v") String v(@ModelAttribute ArrayList<Item> items, @ModelAttribute Form form) { return "v"; }',
+          "}",
+        ].join("\n"),
+        "/C.java",
+      ),
+    ])
+    expect(typed(model, "v")).toEqual([
+      "categoryList:List<Category>",
+      "tagList:Set<? extends Tag>",
+      "productList:Product[]",
+      "intList:int[]",
+      "URL:URL",
+      "siteSettings:SiteSettings",
+      "page:Page<Order>",
+      "accountMono:Mono<Account>",
+      "itemList:ArrayList<Item>",
+      "form:Form",
+    ])
+  })
+
+  test("Kotlin: the same for Kotlin's collections and arrays", () => {
+    const model = new JavaModel([
+      parseKotlin(
+        [
+          "package a",
+          "@Controller",
+          "class K {",
+          "  @ModelAttribute fun genres(): List<Genre> = listOf()",
+          "  @ModelAttribute fun tags(): MutableSet<Tag> = mutableSetOf()",
+          "  @ModelAttribute fun books(): Array<Book> = arrayOf()",
+          "  @ModelAttribute fun counts(): IntArray = intArrayOf()",
+          "  @ModelAttribute fun library(): Branch = Branch()",
+          '  @GetMapping("/v") fun v(@ModelAttribute items: List<Item>) = "v"',
+          "}",
+        ].join("\n"),
+        "/K.kt",
+      ),
+    ])
+    expect(typed(model, "v")).toEqual([
+      "genreList:List<Genre>",
+      "tagList:MutableSet<Tag>",
+      "bookList:Book[]",
+      "intList:IntArray",
+      "branch:Branch",
+      "itemList:List<Item>",
+    ])
+  })
+})

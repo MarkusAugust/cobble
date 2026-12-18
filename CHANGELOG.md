@@ -86,6 +86,10 @@ picks up changed custom tags and new workspace folders straight away.
   `Map.of("title", "Hi, you", "n", 1)`, or after a lambda's `->`, which used to be shifted or
   lost, and a Java key named `to`, as in `Map.of("from", from, "to", to)`.
 - A Kotlin pair written without a space before `to`, as in `mapOf("a"to 1)`, gives its key.
+- An unnamed `@ModelAttribute` method or parameter gets the name Spring gives it: a
+  `List<Category>` or a `Category[]` is `categoryList` instead of `list`, a `Mono<Account>` is
+  `accountMono`, and a type such as `URL` keeps its capitals. A collection whose element type
+  isn't written, such as a raw `List`, is left out, since only its value tells Spring the name.
 - `@ModelAttribute(name = "signup")` names the attribute `signup`, as Spring reads it, instead of
   naming it after the type.
 - The type of a local variable whose name holds a `$`, such as `u$1`, is found.
