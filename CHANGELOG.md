@@ -103,8 +103,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gives an attribute set from it the type `User` instead of `val`.
 - A name given as a Java text block, as in `@ModelAttribute("""` and `user"""` on the next line,
   is `user`, without the line break and indentation before it.
-- A local variable declared more than once, as in a block and again after it, takes the type of
-  the declaration nearest before its use instead of the first one.
+- A statement such as `case u:`, `yield u;`, `assert u …` or `do u = next();` is no longer taken
+  for a declaration of `u` whose type is `case`, `yield`, `assert` or `do`.
 - The type of a local variable whose name holds a `$`, such as `u$1`, is found.
 - A method that adds thousands of attributes, or passes one map many times, and a view rendered
   by thousands of controllers, are read in time that grows in proportion to their number, as
