@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { posix } from "node:path"
 import type { CodeLens, Location } from "vscode-languageserver/node"
 import { TextDocument } from "vscode-languageserver-textdocument"
 import { type Analysis, analyze, symbolAt, TemplateGraph } from "../../../src/core"
@@ -13,10 +14,12 @@ function workspace(files: Record<string, string>) {
   // How often the features ask for a template, which on a real disk each costs a file read or
   // more, so that the growth tests can count them.
   const calls = { resolve: 0, analysisOf: 0 }
-  // A name without a suffix finds the `.peb` file, as the template settings would.
-  const resolve = async (name: string) => {
+  // A name without a suffix finds the `.peb` file, as the template settings would, and a name
+  // that starts with `.` is relative to the template it is written in.
+  const resolve = async (name: string, from: string | undefined) => {
     calls.resolve++
-    return [`/w/${name}`, `/w/${name}.peb`].find((p) => analyses.has(p)) ?? null
+    const base = name.startsWith(".") && from ? posix.join(posix.dirname(from), name) : `/w/${name}`
+    return [base, `${base}.peb`].find((p) => analyses.has(p)) ?? null
   }
   const analysisOf = async (p: string) => {
     calls.analysisOf++
@@ -159,6 +162,30 @@ const HIERARCHY = {
 }
 
 describe("templates that extend each other", () => {
+  test("a relative name in extends is read from the template it is written in", async () => {
+    const ws = workspace({
+      "base.peb": "{% block b %}{% endblock %}",
+      "x/child.peb": '{% extends "../base" %}{% block b %}{% endblock %}',
+    })
+    expect((await ws.codeLenses("base.peb")).map(describeLens)).toEqual([
+      "0:0 1 template extends this template [x/child.peb:0:0-0]",
+      "0:0 overridden in 1 template [x/child.peb:0:32-33]",
+    ])
+  })
+
+  test("the templates below are listed level by level", async () => {
+    const ws = workspace({
+      "root.peb": "{% block b %}{% endblock %}",
+      "a.peb": '{% extends "root" %}',
+      "b.peb": '{% extends "root" %}',
+      "c.peb": '{% extends "a" %}',
+      "d.peb": '{% extends "b" %}',
+    })
+    expect((await ws.codeLenses("root.peb")).map(describeLens)).toEqual([
+      "0:0 4 templates extend this template [a.peb:0:0-0, b.peb:0:0-0, c.peb:0:0-0, d.peb:0:0-0]",
+    ])
+  })
+
   // Pinned from the implementation that listed every template again for each template it found.
   test("code lenses count and list the templates below, through several levels", async () => {
     const ws = workspace(HIERARCHY)
