@@ -293,6 +293,15 @@ const JAVA: Case[] = [
       'package a;\n@Controller\nclass C {\n  RuntimeException err;\n  String s;\n  Boolean ok;\n  Integer v;\n  @GetMapping("/a") String a(Model model, boolean c) {\n    model.addAttribute("e", err);\n    if (c) throw err;\n    if (c) s = "a"; else s = "b";\n    model.addAttribute("s", s);\n    assert ok : "x";\n    model.addAttribute("ok", ok);\n    { if (c) return v; }\n    String v = "";\n    model.addAttribute("v", v);\n    return "a";\n  }\n}',
     views: { a: ["e:RuntimeException", "s:String", "ok:Boolean", "v:String"] },
   },
+  {
+    // Only an anonymous class's initializer blocks run when it is made; its methods' bodies,
+    // and a field's lambda, don't.
+    name: "methods and fields of a double-brace class aren't its initializers",
+    source: javaClass(
+      '  void f(Context ctx) {\n    ctx.render("v", new HashMap<String, Object>() {{ put("a", 1); } void helper() { put("x", 2); } { put("b", 3); } Runnable r = () -> { put("y", 4); }; { put("c", 5); } });\n  }',
+    ),
+    views: { v: ["a:Integer", "b:Integer", "c:Integer"] },
+  },
 ]
 
 const KOTLIN: Case[] = [
@@ -574,6 +583,12 @@ const KOTLIN: Case[] = [
     name: "a lambda standing alone in a buildMap isn't read",
     source: route('    call.respondTemplate("v", buildMap { put("a", 1); { put("z", 1) } })'),
     views: { v: ["a:Integer"] },
+  },
+  {
+    name: "a function type, a loop before a later declaration, and a nullable loop type",
+    source:
+      'package a\n@Controller\nclass K {\n  @GetMapping("/a") fun a(model: Model, users: List<User>, accounts: List<Account?>): String {\n    val f: (Int) -> Int = { it }\n    model.addAttribute("f", f)\n    for (u in users) { model.addAttribute("u", u) }\n    val u = Account()\n    for (n: Account? in accounts) { model.addAttribute("n", n) }\n    return "a"\n  }\n}\nclass Account',
+    views: { a: ["f:(Int) -> Int", "u:User", "n:Account"] },
   },
 ]
 

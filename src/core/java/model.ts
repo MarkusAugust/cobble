@@ -705,6 +705,9 @@ export class JavaModel {
         const branches =
           (last === "control" && (word === "switch" || word === "when")) ||
           (last === "word" && word === "when")
+        // In an anonymous class's body, a block where a member starts is an initializer, which
+        // runs; one after a method's `(…)`, a field's `=` or a `->` is a body that doesn't.
+        const initializer = initializers && last === "start"
         last = "other"
         if (control && !initializers) {
           // Read on into it; its `}` ends it below.
@@ -715,7 +718,9 @@ export class JavaModel {
         }
         const end = matchBrace(masked, i)
         if (end === -1 || end > close) break
-        if (initializers) out.add(this.blockEntries(method, i, end, receiver, depth, false))
+        if (initializer) out.add(this.blockEntries(method, i, end, receiver, depth, false))
+        // A Java block ends its statement or member, as `}` does.
+        if (java) last = "start"
         i = end + 1
         continue
       }
@@ -1211,7 +1216,7 @@ export class JavaModel {
     let kt: RegExpExecArray | undefined
     for (const m of masked.matchAll(
       new RegExp(
-        `\\b(?:val|var)\\s+${pattern}[ \\t]*(?::[ \\t]*([^=\\r\\n;(){}]+?))?\\s*(?:(=)\\s*|(?=[\\r\\n;}]|$))`,
+        `\\b(?:val|var)\\s+${pattern}[ \\t]*(?::[ \\t]*((?:[^=\\r\\n;(){}]|\\([^=\\r\\n;(){}]*\\))+?))?\\s*(?:(=)\\s*|(?=[\\r\\n;}]|$))`,
         "gu",
       ),
     )) {
