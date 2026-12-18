@@ -178,6 +178,17 @@ picks up changed custom tags and new workspace folders straight away.
   So were the usage counts on a file with 2,000 macros, which took 5 seconds, find references
   to a macro from a template that imports its file thousands of times, and the code lenses and
   block references of a template that a thousand others extend.
+- Variables follow Pebble's scoping rules, so go to definition, references, rename, completion
+  and highlighting agree with what Pebble does:
+  - a for loop's iterable is read before the loop's variable exists, so in
+    `{% for row in rows %}{% for row in row.cells %}` the second `row` is the outer loop's;
+  - a macro sees only its parameters and the variables it sets itself, not the template's
+    variables, `import … as` aliases or Spring's and the controller's variables, and `_context`
+    only when a parameter has that name; a parameter's default sees the parameters before it;
+  - several `set`s of one name in one scope are one variable, so references and rename cover
+    `{% set total = 0 %}`, every `{% set total = total + v %}` and every use; a `set` in an `if`
+    or a `block` writes to the template, and one in a loop body changes a variable that exists
+    outside the loop, else it belongs to the loop.
 
 ## [1.0.3] - 2026-10-05
 

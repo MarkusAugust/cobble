@@ -181,12 +181,15 @@ export function localReferences(
         symbol.name,
       ) ?? []
     )
-  out.push(symbol.definition)
   const resolved = resolveVariables(analysis.ast, model)
+  // Every `set` of one name in one scope is the same variable, so all of them go together.
+  const binding = resolved.bindings.get(symbol.definition.start)
+  out.push(...(binding?.sites ?? [symbol.definition]))
   forEachExpr(analysis, (e) => {
     if (e.type !== "Variable" || e.name !== symbol.name) return
-    const v = resolved.get(e)
-    if (v?.range && v.range.start === symbol.definition.start) out.push(e.range)
+    const v = resolved.variables.get(e)
+    if (binding ? v?.binding === binding : v?.range?.start === symbol.definition.start)
+      out.push(e.range)
   })
   return out.sort((a, b) => a.start - b.start)
 }

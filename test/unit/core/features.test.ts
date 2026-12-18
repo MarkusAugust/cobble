@@ -248,11 +248,13 @@ describe("completions", () => {
     expect(l).toContain("title")
     expect(l).toContain("item")
     expect(l).toContain("loop")
-    expect(l).not.toContain("_context")
+    // `_context` is the template's context, which a macro gets only as a parameter of that name.
+    expect(l).toContain("_context")
     expect(labels("{% for item in items %}{% endfor %}{{ §")).not.toContain("item")
-    expect(labels("{% macro m(a, b) %}{{ §")).toEqual(
-      expect.arrayContaining(["a", "b", "_context"]),
-    )
+    const inMacro = labels("{% set title = 1 %}{% macro m(a, b) %}{{ §")
+    expect(inMacro).toEqual(expect.arrayContaining(["a", "b"]))
+    expect(inMacro).not.toContain("_context")
+    expect(inMacro).not.toContain("title")
     expect(labels("{{ § }}{% set later = 1 %}")).not.toContain("later")
   })
 

@@ -299,7 +299,9 @@ function expressionCompletions(
       replaceRange,
     })
   }
-  for (const g of spec.globalVariables)
+  // Spring's and the controller's variables are the template's, which a macro does not see.
+  const outside = scope.inMacro ? [] : spec.globalVariables
+  for (const g of outside)
     items.push({
       label: g,
       kind: "variable",
@@ -309,7 +311,7 @@ function expressionCompletions(
     })
   const provider = options.types ?? noTypes
   const local = new Set(scope.variables.map((v) => v.name))
-  for (const name of provider.externalVariableNames()) {
+  for (const name of scope.inMacro ? [] : provider.externalVariableNames()) {
     if (local.has(name)) continue
     const ext = provider.externalVariable(name)
     items.push({

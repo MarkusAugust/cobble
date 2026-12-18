@@ -110,6 +110,13 @@ const SHAPES: Record<string, (n: number) => string> = {
   // A tenth as long, since each filter nests the chain one level deeper and E008 stops at 500.
   "a long filter chain": (n) => `{{ a${" | upper | default('x')".repeat(n / 10)} }}`,
   "many unknown and stray tags": (n) => "{% foo %}{% endif %}{% else %}\n".repeat(n),
+  "many ifs that set variables": (n) =>
+    many(
+      n,
+      (i) => `{% if a %}{% set v${i} = 1 %}{% else %}{% set w${i} = v${i} %}{% endif %}{{ v${i} }}`,
+    ),
+  "a running total set in many loops": (n) =>
+    `{% set total = 0 %}${"{% for v in vs %}{% set total = total + v %}{% endfor %}".repeat(n)}{{ total }}`,
 }
 
 // Each case has a small input and one 10 times as large.
@@ -142,6 +149,17 @@ const CASES: [string, () => unknown, () => unknown][] = [
     prepared(build(100), "{{ ", everyFeature),
     prepared(build(1000), "{{ ", everyFeature),
   ]),
+  [
+    // Each loop's iterable is the variable of the loop around it.
+    "every feature on loops nested 10 times as deep",
+    ...([48, 480].map((d) =>
+      prepared(
+        `{% for node in roots %}${"{% for node in node.children %}{% set n = node %}".repeat(d)}{{ node }}${"{% endfor %}".repeat(d + 1)}`,
+        "{{ ",
+        everyFeature,
+      ),
+    ) as [() => unknown, () => unknown]),
+  ],
   // The parser stops at 500 levels (E008), so these grow in depth from 48 to 480, and each
   // feature is measured on its own, since most of them walk the nesting.
   ...Object.entries({ ...FEATURES, locate: (a: Analysis, at: number) => locate(a.ast, at) })

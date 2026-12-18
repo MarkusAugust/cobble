@@ -49,11 +49,8 @@ export function semanticTokens(
   }
   const localMacros = new Set(analysis.model.macros.map((m) => m.name))
   const importedMacros = new Set<string>()
-  const importAliases = new Set<string>()
-  for (const imp of analysis.model.imports) {
+  for (const imp of analysis.model.imports)
     for (const n of imp.names ?? []) importedMacros.add((n.alias ?? n.name).name)
-    if (imp.kind === "import" && imp.alias) importAliases.add(imp.alias.name)
-  }
   const resolved = resolveVariables(analysis.ast, analysis.model)
 
   walk(analysis.ast.body, (node) => {
@@ -118,12 +115,14 @@ export function semanticTokens(
                   spec.functions.get(name)?.source === "custom" ? [] : ["defaultLibrary"],
                 )
             } else if (e.callee.type === "Member" && e.callee.object.type === "Variable") {
-              if (importAliases.has(e.callee.object.name)) push(e.callee.property.range, "macro")
+              // Only where the alias is visible: a macro does not see the template's aliases.
+              if (resolved.variables.get(e.callee.object)?.kind === "import-alias")
+                push(e.callee.property.range, "macro")
             }
             break
           case "Variable": {
             if (parent?.type === "Call" && parent.callee === e) break
-            const v = resolved.get(e)
+            const v = resolved.variables.get(e)
             if (v) {
               const type: SemanticTokenType =
                 v.kind === "macro-parameter" ? "parameter" : "variable"
@@ -135,8 +134,10 @@ export function semanticTokens(
                   : [],
               )
             } else if (
-              spec.globalVariables.includes(e.name) ||
-              options.externalVariables?.has(e.name)
+              // Spring's and the controller's variables are the template's, which a macro does
+              // not see.
+              !resolved.inMacro.has(e) &&
+              (spec.globalVariables.includes(e.name) || options.externalVariables?.has(e.name))
             ) {
               push(e.range, "variable", ["readonly"])
             }

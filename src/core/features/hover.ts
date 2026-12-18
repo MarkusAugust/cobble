@@ -112,7 +112,7 @@ export function hover(
           markdown: `${fence(`${typed.type.raw} ${e.name}`)}\n\n${typed.detail}`,
           range: e.range,
         }
-      if (spec.globalVariables.includes(e.name))
+      if (spec.globalVariables.includes(e.name) && !scope.inMacro)
         return { markdown: `\`${e.name}\`\n\nProvided by the Spring extension.`, range: e.range }
       if (e.name === "loop")
         return { markdown: "`loop` is only defined inside a `for` loop.", range: e.range }
