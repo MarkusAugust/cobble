@@ -4,6 +4,7 @@ import {
   analyze,
   ast,
   buildSpec,
+  hover,
   localReferences,
   locate,
   scopeAt,
@@ -137,6 +138,23 @@ describe("semantic tokens", () => {
     ])
   })
 
+  test("a set's own value refers to the variable before it, also for loop", () => {
+    expect(describeTokens("{% for x in xs %}{% set loop = loop %}{{ loop }}{% endfor %}")).toEqual([
+      "x@7:variable[declaration]",
+      "loop@24:variable[declaration]",
+      "loop@31:variable[readonly]",
+      "loop@41:variable",
+    ])
+  })
+
+  test("a macro parameter named _context is still the caller's context", () => {
+    expect(describeTokens("{% macro m(_context) %}{{ _context }}{% endmacro %}")).toEqual([
+      "m@9:macro[declaration]",
+      "_context@11:parameter[declaration]",
+      "_context@26:variable[readonly]",
+    ])
+  })
+
   test("a set in one branch, a call with named arguments and a set that hides a macro", () => {
     expect(
       describeTokens(
@@ -161,6 +179,7 @@ describe("semantic tokens", () => {
  */
 const SCOPE_PIECES = [
   ...["{% set a = b %}", "{% set b = a %}", "{% set loop = a %}", "{% set a %}"],
+  ...["{% set a = a %}", "{% set loop = loop %}"],
   ...["{% for a in b %}", "{% for b in a %}", "{% for a in a %}", "{% else %}", "{% endfor %}"],
   ...["{% if a %}", "{% elseif b %}", "{% elseif loop %}", "{% endif %}"],
   ...["{% macro m(a, b=a) %}", "{% macro n(b) %}", "{% endmacro %}"],
@@ -265,5 +284,36 @@ describe("locate", () => {
         expect(actual.every((p, i) => p === expected[i])).toBe(true)
       }),
     )
+  })
+})
+
+describe("scope details", () => {
+  test("references to a set include the set that reads it into itself", () => {
+    const analysis = analyze("{% set a = 1 %}{% set a = a %}")
+    const symbol = symbolAt(analysis, 7)
+    if (!symbol) throw new Error("no symbol")
+    expect(localReferences(analysis, symbol)).toEqual([
+      { start: 7, end: 8 },
+      { start: 26, end: 27 },
+    ])
+  })
+
+  test("hover on an import alias says where its macros come from", () => {
+    expect(hover(analyze("{% import n as f %}{{ f }}"), 22, spec)?.markdown).toBe(
+      "`f`\n\nMacro namespace from `{% import %}` (line 1)\n\nmacros from template",
+    )
+  })
+
+  test("loop is introduced by the for tag's name", () => {
+    const analysis = analyze("{% for x in xs %}{{ loop.index }}{% endfor %}")
+    expect(scopeAt(analysis.ast, analysis.model, 21).variables).toEqual([
+      { name: "x", kind: "loop-variable", range: { start: 7, end: 8 } },
+      {
+        name: "loop",
+        kind: "loop",
+        range: { start: 3, end: 6 },
+        detail: "loop.index, loop.length, loop.first, loop.last, loop.revindex",
+      },
+    ])
   })
 })
