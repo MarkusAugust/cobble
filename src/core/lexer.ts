@@ -76,7 +76,8 @@ const SYMBOL_OPERATOR_RE = new RegExp(
 
 const UNARY_OPERATORS = new Set(["not", "+", "-"])
 /** Words that may follow an operand in a built-in tag, as in `{% import "x" as y %}`. */
-const TAG_WORDS = new Set(["with", "as", "import"])
+const TAG_WORDS = new Set(["with", "as", "import", "only"])
+const WORD = /^[\p{L}_]/u
 const OPENER: Record<string, string> = { ")": "(", "]": "[", "}": "{" }
 
 type State = "print" | "execute" | "interpolation"
@@ -113,6 +114,11 @@ class Lexer {
    * lexer stops cutting and follows Pebble's rules, so lexing stays linear whatever the input.
    */
   private wasted = 0
+  /**
+   * The end of the last tag whose rest was read as an expression after a string. The strings in
+   * it were read by Pebble's rules then, so they are lexed that way without reading it again.
+   */
+  private acceptedUntil = 0
   private readonly budget: number
   readonly tokens: Token[] = []
   readonly diagnostics: Diagnostic[] = []
@@ -356,7 +362,7 @@ class Lexer {
    */
   private lexString(quote: '"' | "'"): Token {
     const start = this.pos
-    if (this.stringDepth > 0 || this.wasted > this.budget)
+    if (this.stringDepth > 0 || this.wasted > this.budget || start < this.acceptedUntil)
       return this.scanString(quote, false).token
     if (
       this.reachesEnd[quote].has(start) ||
@@ -468,10 +474,11 @@ class Lexer {
 
   /**
    * True when the text after a string's closing quote reads as the rest of an expression up to
-   * the block's close delimiter, like `, "b") | upper }}`. HTML after a stray quote hardly ever
-   * does: in `{{ "a }}<a href="/x">…`, the string that opens after `/x` either never closes or
-   * is followed by a word. Strings in the rest follow Pebble's rules. What this reads counts
-   * against the budget, so a long run of strings in one tag isn't read again for each of them.
+   * the block's close delimiter, like `, "b") | upper }}`, or as one being typed, like `| }}`.
+   * HTML after a stray quote hardly ever does: in `{{ "a }}<a href="/x">…`, the string that
+   * opens after `/x` either never closes or is followed by a word. Strings in the rest follow
+   * Pebble's rules. A rest that doesn't read as an expression counts against the budget. One
+   * that does is read once more, by the lexer, and then never again (see `acceptedUntil`).
    */
   private continuesExpression(): boolean {
     if (this.customTag) return true
@@ -480,7 +487,8 @@ class Lexer {
     this.stringDepth++
     const continues = this.readsAsExpressionTail()
     this.stringDepth--
-    this.wasted += this.pos - from
+    if (continues) this.acceptedUntil = this.pos
+    else this.wasted += this.pos - from
     this.pos = from
     this.diagnostics.length = diagnostics
     return continues
@@ -488,7 +496,8 @@ class Lexer {
 
   /**
    * Reads tokens after an operand until the close delimiter. Brackets closed without being
-   * opened here belong to the expression around the string, as in `f("a }}", b) }}`.
+   * opened here belong to the expression around the string, as in `f("a }}", b) }}`. The tag
+   * may end anywhere a half-typed expression could, but not inside a bracket opened here.
    */
   private readsAsExpressionTail(): boolean {
     const close = this.blockClose === "}}" ? "printClose" : "executeClose"
@@ -496,6 +505,8 @@ class Lexer {
     /** An operator after an operand, an operand after an operator, a name after `.` or `|`. */
     let expect: "operator" | "operand" | "name" = "operator"
     let previous: Token | undefined
+    /** The last token was a name, which `(` may call or `=` may name an argument after. */
+    let afterName = false
     for (;;) {
       this.skipWhitespace()
       if (this.pos >= this.text.length) return false
@@ -504,15 +515,21 @@ class Lexer {
       const inMap = close === "printClose" && brackets.at(-1) === "{"
       const token = this.readToken(inMap ? null : close)
       const before = previous
+      const name = afterName
       previous = token
+      afterName = false
       const { kind, value } = token
-      if (kind === close) return brackets.length === 0 && expect === "operator"
+      if (kind === close) return brackets.length === 0
       if (expect === "name") {
-        if (kind !== "name") return false
+        // `x.contains(y)` calls a method whose name is a word operator; `list.0` is an index.
+        if (kind === "name" || (kind === "operator" && WORD.test(value))) afterName = true
+        else if (kind !== "number") return false
         expect = "operator"
       } else if (expect === "operand") {
-        if (kind === "name" || kind === "number" || kind === "string") expect = "operator"
-        else if (kind === "operator" && UNARY_OPERATORS.has(value)) continue
+        if (kind === "name" || kind === "number" || kind === "string") {
+          afterName = kind === "name"
+          expect = "operator"
+        } else if (kind === "operator" && UNARY_OPERATORS.has(value)) continue
         else if (kind === "punctuation" && "([{".includes(value)) brackets.push(value)
         else if (
           kind === "punctuation" &&
@@ -523,19 +540,20 @@ class Lexer {
           // An empty `()`, `[]` or `{}`.
           brackets.pop()
           expect = "operator"
-        } else return false
+        } else if (kind === "punctuation" && value === ":" && before?.value === "?") continue
+        else return false
       } else if (kind === "operator") {
         if (value === "not") return false
         expect = value === "|" || value === "is" || value === "is not" ? "name" : "operand"
       } else if (kind === "punctuation") {
         if (value === ".") expect = "name"
-        else if (value === "[" || (value === "(" && before?.kind === "name")) {
+        else if (value === "[" || (value === "(" && name)) {
           brackets.push(value)
           expect = "operand"
         } else if (value === ")" || value === "]" || value === "}") {
           if (brackets.length > 0 && brackets.pop() !== OPENER[value]) return false
         } else if (value === "," || value === ":" || value === "?") expect = "operand"
-        else if (value === "=" && before?.kind === "name") expect = "operand"
+        else if (value === "=" && name) expect = "operand"
         else return false
       } else if (kind === "name" && close === "executeClose" && TAG_WORDS.has(value)) {
         expect = "operand"

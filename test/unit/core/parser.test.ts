@@ -337,6 +337,104 @@ describe("a string whose closing quote is missing, before HTML", () => {
     })
   }
 
+  /** Tags whose valid strings contain the close delimiter, as front-end templates have them. */
+  const MANY_DELIMITERS: [string, string][] = [
+    [
+      "a list of 40 Vue snippets",
+      `{{ [${Array.from({ length: 40 }, (_, i) => `"{{ item${i} }}"`).join(", ")}] | join("") }}\n`,
+    ],
+    [
+      "a map of 30 messages",
+      `{{ {\n${Array.from({ length: 30 }, (_, i) => `  "msg${i}": "Hello {{name}}, you have {{count}} new messages"`).join(",\n")}\n} | json_encode }}\n`,
+    ],
+    [
+      "a set with 60 statements in strings",
+      `{% set m = {${Array.from({ length: 60 }, (_, i) => `"k${i}": "{% x %}"`).join(", ")}} %}\n`,
+    ],
+  ]
+  for (const [label, prefix] of MANY_DELIMITERS) {
+    for (const html of [`</p>${BODY}`, `</p><a href="/x">${BODY}</a>`]) {
+      test(`recovery still works after ${label}, before ${JSON.stringify(html.slice(0, 16))}`, () => {
+        const head = '<p>{{ "abc }}'
+        const r = parse(prefix + head + html)
+        expect(r.diagnostics.map((d) => [d.code, d.start])).toEqual([["E001", prefix.length + 6]])
+        const block = r.ast.body.find((n): n is ast.BlockStatement => n.type === "Block")
+        expect(block?.range.start).toBe(prefix.length + head.length + html.indexOf(BODY))
+      })
+    }
+  }
+
+  test("a valid string that contains the delimiter stays whole while the rest is half typed", () => {
+    for (const text of [
+      '{{ "}}" | }}',
+      '{% set x = "%}" | %}',
+      '{{ "}}" ~ user. }}',
+      '{{ "}}" ~ }}',
+      '{{ "}}" is }}',
+      '{{ "}}" is not }}',
+      '{% include "a %}" with %}',
+      '{% import "a %}" as %}',
+      '{% if "a %}" == %}{% endif %}',
+      '{{ f("}}", }}',
+      '{{ f("}}", a = }}',
+    ]) {
+      const r = parse(text)
+      expect(
+        r.tokens.filter((t) => t.kind === "string" && t.unterminated),
+        text,
+      ).toEqual([])
+      expect(
+        r.diagnostics.map((d) => d.code),
+        text,
+      ).toEqual(["E006"])
+    }
+  })
+
+  test("a string is kept before syntax that the parser rejects but that reads as an expression", () => {
+    for (const text of [
+      '{% include "a %}" with {"k": 1} only %}',
+      '{{ "a }}" ?: "b" }}',
+      '{{ "a }}" ~ list.0 }}',
+      '{{ "a }}" ~ x.contains("b") }}',
+    ]) {
+      const r = parse(text)
+      expect(
+        r.tokens.filter((t) => t.kind === "string" && t.unterminated),
+        text,
+      ).toEqual([])
+      expect(
+        r.diagnostics.map((d) => d.code),
+        text,
+      ).not.toContain("E001")
+    }
+  })
+
+  test("a string is cut when the rest of its tag doesn't read as an expression", () => {
+    for (const text of [
+      // A bracket opened after the string is still open at the delimiter.
+      '{{ "a }}" ~ [b }}',
+      '{{ "a }}" ~ f(b }}',
+      // `.` takes a name, not an operand.
+      '{{ "a }}".("b") }}',
+      '{{ "a }}" ~ b.-1 }}',
+      // Tag words belong in `{% %}` tags only.
+      '{{ "a }}" as b }}',
+      '{{ "a }}" with b }}',
+      '{{ "a }}" import b }}',
+      // A call needs a name before its `(`, and a named argument a name before its `=`.
+      '{{ "a }}"(b) }}',
+      '{{ f("a }}" = b) }}',
+      // Two operands in a row.
+      '{{ "a }}" b }}',
+      '{{ "a }}" ~ b "c" }}',
+      '{% include "a %}" with b c %}',
+    ]) {
+      const r = parse(text)
+      expect(r.tokens.find((t) => t.kind === "string")?.unterminated, text).toBe(true)
+      expect(r.diagnostics[0]?.code, text).toBe("E001")
+    }
+  })
+
   test("the known case is reported exactly", () => {
     const r = parse(`<p>{{ "abc }}</p><a href="/x">${BODY}</a>`)
     expect(r.diagnostics.map((d) => [d.code, d.start, d.end])).toEqual([["E001", 6, 7]])
@@ -358,6 +456,8 @@ describe("a string whose closing quote is missing, before HTML", () => {
       ['{{ "a }}" ~ "#{ "b" ~ c }" }}', "a }}"],
       ['{{- "a }}" -}}', "a }}"],
       ['{% include "a %}" with {"k": "v }}"} %}', "a %}"],
+      ['{{ "a }}" | f(x.y) ~ g()[0] }}', "a }}"],
+      ['{{ "a }}" ~ f() ~ [] ~ {} }}', "a }}"],
       ['{% import "a %}" as m %}', "a %}"],
       ['{% from "a %}" import x as y, z %}', "a %}"],
       ['{% set x = "a %}" ~ (b) %}', "a %}"],
