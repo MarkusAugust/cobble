@@ -10,6 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Diagnostic E008 for expressions, tags or string interpolations nested more than 500 levels
   deep.
+- Templates get model attributes from more of the ways Java and Kotlin code passes them:
+  - `model.addAllAttributes(Map.of("a", 1))`, `mergeAttributes(…)` and `addAllObjects(…)` give
+    the map's keys, also when the map is a local variable;
+  - `Map.ofEntries(Map.entry("a", 1))`, `Collections.singletonMap`, Guava's `ImmutableMap.of`, and
+    copies such as `new HashMap<>(Map.of(…))` and `Map.copyOf(…)` give their keys;
+  - in Kotlin, `mapOf(…) + mapOf(…)`, `+ ("k" to v)`, `.plus(…)`, `.toMap()` and
+    `.toMutableMap()` keep or add keys;
+  - named arguments are read, as in Ktor's `PebbleContent(template = "index.peb", model = …)` and
+    Javalin's `ctx.render(filePath = "index.peb", model = …)`.
 
 ### Fixed
 - A string whose closing quote is missing no longer swallows the rest of the file. If it runs
@@ -60,20 +69,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first `//`.
 - Spring's `path` attribute, as in `@RequestMapping(path = {"/a", "/b"})`, counts as the mapping's
   value.
-- Templates get model attributes from more of the ways Java and Kotlin code passes them:
-  - `@ModelAttribute(name = "signup")` names the attribute `signup`, as Spring reads it, instead
-    of naming it after the type;
-  - `model.addAllAttributes(Map.of("a", 1))`, `mergeAttributes(…)` and `addAllObjects(…)` give
-    the map's keys, also when the map is a local variable;
-  - `Map.<String, Object>of(…)`, `Map.ofEntries(Map.entry("a", 1))`, `Collections.singletonMap`,
-    Guava's `ImmutableMap.of` and `mapOf<String, List<Item>>(…)` give their keys;
-  - a comment before a key, as in `Map.of(/* id */ "id", id)`, no longer hides the attribute, and
-    a comma in a string, as in `Map.of("title", "Hi, you", "n", 1)`, or a lambda's `->` no longer
-    shifts or hides the keys after it;
-  - Ktor's named arguments, as in `PebbleContent(template = "index.peb", model = mapOf(…))`, are
-    read;
-  - thousands of attributes in one method no longer slow the language server down more than in
-    proportion.
+- Model attributes passed as a map with a comment before a key, as in
+  `Map.of(/* id */ "id", id)`, or with explicit type arguments, as in `Map.<String, Object>of(…)`
+  or `mapOf<String, List<Item>>(…)`, are found. So are the keys after a comma in a string, as in
+  `Map.of("title", "Hi, you", "n", 1)`, or after a lambda's `->`, which used to be shifted or
+  lost, and a Java key named `to`, as in `Map.of("from", from, "to", to)`.
+- `@ModelAttribute(name = "signup")` names the attribute `signup`, as Spring reads it, instead of
+  naming it after the type.
+- The type of a local variable whose name holds a `$`, such as `u$1`, is found.
+- A method that adds thousands of attributes is read in time that grows in proportion to their
+  number, as long as their values are not local variables or fields, whose types are still
+  looked up one at a time.
 - Kotlin's `MutableList`, `MutableSet`, `MutableCollection` and `MutableIterable` give the element
   type in a `for` loop, like `List` does.
 - Java sources are read with a small tokenizer instead of regular expressions, so controllers,
