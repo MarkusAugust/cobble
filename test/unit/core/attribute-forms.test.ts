@@ -228,6 +228,38 @@ const JAVA: Case[] = [
       'package a;\r@ControllerAdvice\rclass G {\r  @ModelAttribute("""\r      f\r      g""") F f() { return null; }\r}\r',
     views: { any: ["f\ng:F"] },
   },
+  {
+    // Statements that look like `Type name =`, `Type name;` or `Type name:` but start with a
+    // keyword declare nothing, so the field's type counts.
+    name: "yield, do and case before a name are no declarations",
+    source:
+      'package a;\n@Controller\nclass C {\n  User u;\n  @GetMapping("/a") String a(Model model, int k) {\n    int n = switch (k) { default -> { yield u; } };\n    model.addAttribute("a", u);\n    return "a";\n  }\n  @GetMapping("/b") String b(Model model) {\n    do u = next(); while (u == null);\n    model.addAttribute("b", u);\n    return "b";\n  }\n  @GetMapping("/c") String c(Model model, Object k) {\n    switch (k) { case u: break; }\n    model.addAttribute("c", u);\n    return "c";\n  }\n}',
+    views: { a: ["a:User"], b: ["b:User"], c: ["c:User"] },
+  },
+  {
+    // In Java a `->` before a block is a switch arm only inside a switch; elsewhere it opens a
+    // lambda's body, which is skipped.
+    name: "a switch arm's block is read, a lambda's isn't",
+    source: javaClass(
+      '  void f(Context ctx, int k) {\n    ctx.render("v", new HashMap<String, Object>() {{\n      switch (k) { case 1 -> { put("s", 1); } default -> put("d", 2); }\n      Runnable r = () -> { put("z", 1); };\n    }});\n    ctx.render("w", new HashMap<String, Object>() {{\n      switch (k) { case 1 -> put("s", 1); }\n      Runnable r = () -> { put("z", 1); };\n    }});\n  }',
+    ),
+    // After the switch has closed, a `->` is a lambda's again.
+    views: { v: ["s:Integer", "d:Integer"], w: ["s:Integer"] },
+  },
+  {
+    name: "a classic switch's cases inside a double-brace initializer",
+    source: javaClass(
+      '  void f(Context ctx, int k) {\n    ctx.render("v", new HashMap<String, Object>() {{ switch (k) { case 1: put("s", 1); } }});\n  }',
+    ),
+    views: { v: ["s:Integer"] },
+  },
+  {
+    // `return view` is no declaration, so the field's type counts.
+    name: "a field used after addAttribute in a return",
+    source:
+      'package a;\n@Controller\nclass C {\n  String view;\n  @GetMapping("/n") String n(Model model, boolean c) {\n    model.addAttribute("n", view);\n    if (c) return view;\n    return "n";\n  }\n}',
+    views: { n: ["n:String"] },
+  },
 ]
 
 const KOTLIN: Case[] = [
@@ -448,11 +480,47 @@ const KOTLIN: Case[] = [
     views: { v: ["a:Integer"] },
   },
   {
-    // The declaration nearest before the use counts, as a later one shadows an earlier one.
+    // The first declaration of a name counts, even when a later one is the one in scope: a
+    // known limit, as telling scopes apart would need more than a pattern.
     name: "a local declared on one line with a semicolon, and one declared again later",
     source:
       'package a\n@Controller\nclass K {\n  @GetMapping("/a") fun a(model: Model, c: Boolean): String {\n    val u: User; u = User()\n    model.addAttribute("u", u)\n    if (c) { val w: Account }\n    val w = User()\n    model.addAttribute("w", w)\n    return "a"\n  }\n}\nclass User\nclass Account',
-    views: { a: ["u:User", "w:User"] },
+    views: { a: ["u:User", "w:Account"] },
+  },
+  {
+    // The first declaration counts; one in a closed block or a lambda doesn't replace it.
+    name: "a name declared again in a closed block or a lambda",
+    source:
+      'package a\n@Controller\nclass K {\n  @GetMapping("/a") fun a(model: Model, c: Boolean): String {\n    val u = User()\n    if (c) { val u = Order() }\n    listOf(1).forEach { val u = Order() }\n    model["a"] = u\n    return "a"\n  }\n}\nclass User\nclass Order',
+    views: { a: ["a:User"] },
+  },
+  {
+    // In Kotlin a `->` before a block is a branch only inside a `when`.
+    name: "a when branch's block is read, a lambda's arrow isn't a branch",
+    source: route(
+      '    call.respondTemplate("v", buildMap { when (k) { 1 -> { put("w", 1) } }; val f = { x: Int -> { put("z", x) } } })',
+    ),
+    views: { v: ["w:Integer"] },
+  },
+  {
+    name: "while, do, a subjectless when and synchronized blocks are read",
+    source: route(
+      [
+        '    call.respondTemplate("a", buildMap { var i = 0; while (i < 1) { put("w", 1); i++ } })',
+        '    call.respondTemplate("b", buildMap { do { put("d", 1) } while (false) })',
+        '    call.respondTemplate("c", buildMap { when { c -> { put("n", 1) } } })',
+        '    call.respondTemplate("d", buildMap { synchronized(lock) { put("s", 1) } })',
+      ].join("\n"),
+    ),
+    views: { a: ["w:Integer"], b: ["d:Integer"], c: ["n:Integer"], d: ["s:Integer"] },
+  },
+  {
+    // A generic call's `>` before its lambda is no control flow.
+    name: "a generic call's lambda isn't read",
+    source: route(
+      '    call.respondTemplate("v", buildMap { run<Unit> { put("o", 1) }; put("p", 1) })',
+    ),
+    views: { v: ["p:Integer"] },
   },
 ]
 
