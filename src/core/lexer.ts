@@ -497,12 +497,12 @@ class Lexer {
   /**
    * Reads tokens after an operand until the close delimiter. Brackets closed without being
    * opened here belong to the expression around the string, as in `f("a }}", b) }}`. The tag
-   * may end anywhere a half-typed expression could, but not inside a bracket opened here.
+   * may end anywhere, also inside a bracket opened here, as while typing `f(a, }}`.
    */
   private readsAsExpressionTail(): boolean {
     const close = this.blockClose === "}}" ? "printClose" : "executeClose"
     const brackets: string[] = []
-    /** An operator after an operand, an operand after an operator, a name after `.` or `|`. */
+    /** An operator after an operand, an operand after an operator, a name after `.`, `|` or `is`. */
     let expect: "operator" | "operand" | "name" = "operator"
     let previous: Token | undefined
     /** The last token was a name, which `(` may call or `=` may name an argument after. */
@@ -519,11 +519,12 @@ class Lexer {
       previous = token
       afterName = false
       const { kind, value } = token
-      if (kind === close) return brackets.length === 0
+      // The tag may end anywhere a half-typed expression could, as in `| }}` or `f(a, }}`.
+      if (kind === close) return true
       if (expect === "name") {
         // `x.contains(y)` calls a method whose name is a word operator; `list.0` is an index.
         if (kind === "name" || (kind === "operator" && WORD.test(value))) afterName = true
-        else if (kind !== "number") return false
+        else if (kind !== "number" || before?.value !== ".") return false
         expect = "operator"
       } else if (expect === "operand") {
         if (kind === "name" || kind === "number" || kind === "string") {
@@ -534,8 +535,7 @@ class Lexer {
         else if (
           kind === "punctuation" &&
           before?.kind === "punctuation" &&
-          before.value === OPENER[value] &&
-          brackets.at(-1) === OPENER[value]
+          before.value === OPENER[value]
         ) {
           // An empty `()`, `[]` or `{}`.
           brackets.pop()
