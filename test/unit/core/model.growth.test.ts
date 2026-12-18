@@ -123,6 +123,12 @@ const SHAPES: Record<string, (n: number) => string> = {
     java(
       `    model.addAllAttributes(new HashMap<String, Object>() {{\n${numbered(n, (i) => `      if (c) { put("k${i}", ${i}); } else { l.forEach(x -> { put("z", x); }); }\n`)}    }});\n`,
     ),
+  "bare blocks nested deep in a double-brace map": (n) =>
+    java(
+      `    model.addAllAttributes(new HashMap<String, Object>() {{ ${'{ put("a", 1); '.repeat(n)}${"} ".repeat(n)}}});\n`,
+    ),
+  "many for-each loops": (n) =>
+    java(numbered(n, (i) => `    for (var u${i} : users) { model.addAttribute("a${i}", 1); }\n`)),
   "many Kotlin pairs after comments": (n) =>
     kotlin(
       `    model.addAllAttributes(mapOf(${numbered(n, (i) => `/* c */ "a${i}" to ${i}, `)}"z" to 0))\n`,

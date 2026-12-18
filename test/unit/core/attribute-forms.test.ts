@@ -260,6 +260,39 @@ const JAVA: Case[] = [
       'package a;\n@Controller\nclass C {\n  String view;\n  @GetMapping("/n") String n(Model model, boolean c) {\n    model.addAttribute("n", view);\n    if (c) return view;\n    return "n";\n  }\n}',
     views: { n: ["n:String"] },
   },
+  {
+    // A for-each variable has its iterable's element type, also when written with `var`.
+    name: "for-each variables, with var or a type, on one line or across lines",
+    source:
+      'package a;\n@Controller\nclass C {\n  @GetMapping("/a") String a(Model model, List<User> users) {\n    for (var u : users) { model.addAttribute("a", u); }\n    return "a";\n  }\n  @GetMapping("/b") String b(Model model, List<User> users) {\n    for (final User u : users) {\n      model.addAttribute("b", u);\n    }\n    return "b";\n  }\n  @GetMapping("/c") String c(Model model, Order[] orders) {\n    for (var o :\n        orders) { model.addAttribute("c", o); }\n    return "c";\n  }\n  @GetMapping("/d") String d(Model model, Map<String, User> m) {\n    for (var e : m.entrySet()) { model.addAttribute("d", e); }\n    return "d";\n  }\n  @GetMapping("/e") String e(Model model, List<User> users) {\n    for (@Nonnull final Named n : users) { model.addAttribute("e", n); }\n    for (@SuppressWarnings("x") var u : users) { model.addAttribute("f", u); }\n    return "e";\n  }\n}',
+    // A written type counts, even a wider one than the element's.
+    views: {
+      a: ["a:User"],
+      b: ["b:User"],
+      c: ["c:Order"],
+      d: ["d:Object"],
+      e: ["e:Named", "f:User"],
+    },
+  },
+  {
+    // A lambda's body inside an `if` isn't read; a bare Java block runs in place, so it is, also
+    // right inside an initializer and after a `case …:`.
+    name: "lambdas and bare blocks inside control flow in a double-brace map",
+    source:
+      'package a;\nclass C {\n  void f(Context ctx, boolean c, int k) {\n    ctx.render("v", new HashMap<String, Object>() {{ put("a", 1); if (c) { Runnable r = () -> { put("x", 1); }; } }});\n    ctx.render("w", new HashMap<String, Object>() {{ if (c) {{ put("y", 1); }} }});\n    ctx.render("u", new HashMap<String, Object>() {{ { put("t", 1); } switch (k) { case 1: { put("k", 1); } } put("x", 0); { put("b", 1); } if (c) { put("x", 0); } { put("z", 1); } }});\n  }\n}',
+    views: {
+      v: ["a:Integer"],
+      w: ["y:Integer"],
+      u: ["t:Integer", "k:Integer", "x:Integer", "b:Integer", "z:Integer"],
+    },
+  },
+  {
+    // `throw err`, `else s = …`, `assert ok` and `return v` declare nothing.
+    name: "throw, else, assert and return before a name are no declarations",
+    source:
+      'package a;\n@Controller\nclass C {\n  RuntimeException err;\n  String s;\n  Boolean ok;\n  Integer v;\n  @GetMapping("/a") String a(Model model, boolean c) {\n    model.addAttribute("e", err);\n    if (c) throw err;\n    if (c) s = "a"; else s = "b";\n    model.addAttribute("s", s);\n    assert ok : "x";\n    model.addAttribute("ok", ok);\n    { if (c) return v; }\n    String v = "";\n    model.addAttribute("v", v);\n    return "a";\n  }\n}',
+    views: { a: ["e:RuntimeException", "s:String", "ok:Boolean", "v:String"] },
+  },
 ]
 
 const KOTLIN: Case[] = [
@@ -521,6 +554,26 @@ const KOTLIN: Case[] = [
       '    call.respondTemplate("v", buildMap { run<Unit> { put("o", 1) }; put("p", 1) })',
     ),
     views: { v: ["p:Integer"] },
+  },
+  {
+    name: "for loop variables, with and without a type, on one line or across lines",
+    source:
+      'package a\n@Controller\nclass K {\n  @GetMapping("/a") fun a(model: Model, users: List<User>, books: List<Book>): String {\n    for (u in users) { model.addAttribute("a", u) }\n    for (b: Book in\n        books) {\n      model.addAttribute("b", b)\n    }\n    for ((i, x) in users.withIndex()) model.addAttribute("c", x)\n    val y = Book()\n    for (y in users) model.addAttribute("d", y)\n    return "a"\n  }\n}\nclass Book',
+    // As everywhere, the first declaration of a name counts, here `val y` before the loop's.
+    views: { a: ["a:User", "b:Book", "c:Object", "d:Book"] },
+  },
+  {
+    // A `when` branch that is a call with a lambda isn't a block of the map's own.
+    name: "a when branch calling run with a lambda",
+    source:
+      'package a\nfun Route.f(k: Int) {\n  get("/") { call.respondTemplate("v", buildMap { when (k) { 1 -> run<Unit> { put("x", 1) }; else -> { put("e", 1) } } }) }\n}',
+    views: { v: ["e:Integer"] },
+  },
+  {
+    // In Kotlin a `{` where a statement starts is a lambda, which doesn't run.
+    name: "a lambda standing alone in a buildMap isn't read",
+    source: route('    call.respondTemplate("v", buildMap { put("a", 1); { put("z", 1) } })'),
+    views: { v: ["a:Integer"] },
   },
 ]
 
