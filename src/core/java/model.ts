@@ -682,21 +682,45 @@ export class JavaModel {
     const { masked } = this.body(method)
     const out = new Entries()
     const statement = receiver === "this" ? BLOCK_THIS : BLOCK_IT
+    // What came last before a `{`, to tell a control-flow block, whose statements are this
+    // block's own, from a lambda or a class body, which is skipped: `control` after `if (…)`,
+    // `for (…)` and the like, or after a `->`.
+    let last = "other" as "word" | "control" | "other"
+    let word = ""
     let i = open + 1
     while (i < close) {
       const ch = masked[i]
-      if (ch === "{" || ch === "(" || ch === "[") {
-        const end = ch === "{" ? matchBrace(masked, i) : closingBracket(masked, i)
+      if (ch === "{") {
+        const control = last === "control" || (last === "word" && CONTROL_BLOCK.has(word))
+        last = "other"
+        if (control && !initializers) {
+          // Read on into it: its `}` is passed over like any other character.
+          i++
+          continue
+        }
+        const end = matchBrace(masked, i)
         if (end === -1 || end > close) break
-        if (ch === "{" && initializers)
-          out.add(this.blockEntries(method, i, end, receiver, depth, false))
+        if (initializers) out.add(this.blockEntries(method, i, end, receiver, depth, false))
         i = end + 1
+        continue
+      }
+      if (ch === "(" || ch === "[") {
+        const end = closingBracket(masked, i)
+        if (end === -1 || end > close) break
+        last = ch === "(" && last === "word" && CONTROL_CONDITION.has(word) ? "control" : "other"
+        i = end + 1
+        continue
+      }
+      if (/\s/.test(ch)) {
+        i++
         continue
       }
       if (
         !NAME_PART.test(ch) ||
         (i > 0 && (NAME_PART.test(masked[i - 1]) || masked[i - 1] === "."))
       ) {
+        // A `when` branch's or a Java `case`'s `->` comes before its block.
+        last = ch === ">" && masked[i - 1] === "-" ? "control" : "other"
         i++
         continue
       }
@@ -704,9 +728,13 @@ export class JavaModel {
       const m = statement.exec(masked)
       if (!m) {
         NAME_AT.lastIndex = i
-        i += NAME_AT.exec(masked)?.[0].length || 1
+        const name = NAME_AT.exec(masked)?.[0] ?? ""
+        last = name ? "word" : "other"
+        word = name
+        i += name.length || 1
         continue
       }
+      last = "other"
       if (m[2] !== undefined) {
         // `this["key"] = value`, `it["key"] = value`
         const q = i + m[0].indexOf('"') + 1
@@ -905,7 +933,10 @@ export class JavaModel {
 
   /** The type of the expression at `arg` in a method body, or `Object`. */
   private typeAt(code: string, arg: Arg, cls: JavaClass, method: JavaMethod): JavaType {
-    return this.inferType(code.slice(arg.start, arg.end), cls, method) ?? parseType("Object")
+    return (
+      this.inferType(code.slice(arg.start, arg.end), cls, method, 0, arg.start) ??
+      parseType("Object")
+    )
   }
 
   private ownerOf(method: JavaMethod): JavaClass {
@@ -1041,7 +1072,14 @@ export class JavaModel {
   }
 
   /** Best-effort type of an expression inside a method body. */
-  inferType(expr: string, cls: JavaClass, method: JavaMethod, depth = 0): JavaType | undefined {
+  /** `at` is where the expression starts in the method body, for the declarations before it. */
+  inferType(
+    expr: string,
+    cls: JavaClass,
+    method: JavaMethod,
+    depth = 0,
+    at?: number,
+  ): JavaType | undefined {
     const e = expr.trim()
     if (!e || depth > 5) return undefined
     if (/^"/.test(e)) return parseType("String")
@@ -1057,14 +1095,14 @@ export class JavaModel {
       /^(listOf|mutableListOf|arrayListOf|setOf|mutableSetOf)\s*\(([\s\S]*)\)$/.exec(e)
     if (ktFactory) {
       const first = splitTopLevel(ktFactory[2])[0]
-      const element = first ? this.inferType(first, cls, method, depth + 1) : undefined
+      const element = first ? this.inferType(first, cls, method, depth + 1, at) : undefined
       const container = ktFactory[1].toLowerCase().includes("set") ? "Set" : "List"
       return parseType(`${container}<${element?.raw ?? "Object"}>`)
     }
     const factory = /^(List|Arrays|Set|Stream)\.(of|asList)\s*\(([\s\S]*)\)$/.exec(e)
     if (factory) {
       const first = splitTopLevel(factory[3])[0]
-      const element = first ? this.inferType(first, cls, method, depth + 1) : undefined
+      const element = first ? this.inferType(first, cls, method, depth + 1, at) : undefined
       const container = factory[1] === "Set" ? "Set" : "List"
       return parseType(`${container}<${element?.raw ?? "Object"}>`)
     }
@@ -1073,7 +1111,7 @@ export class JavaModel {
     // trailing method call chain: base.method(...)
     const call = splitCall(e)
     if (call) {
-      const baseType = this.inferType(call.base, cls, method, depth + 1)
+      const baseType = this.inferType(call.base, cls, method, depth + 1, at)
       const target = baseType ? this.classNamed(baseType.name) : undefined
       const m = target?.methods.find((x) => x.name === call.name)
       if (m) return m.returnType
@@ -1107,7 +1145,7 @@ export class JavaModel {
     }
     const member = /^([\s\S]+?)\.([\p{L}_$][\p{L}\p{N}\p{M}_$]*)$/u.exec(e)
     if (member) {
-      const baseType = this.inferType(member[1], cls, method, depth + 1)
+      const baseType = this.inferType(member[1], cls, method, depth + 1, at)
       return baseType
         ? this.propertiesOf(baseType).find((p) => p.name === member[2])?.type
         : undefined
@@ -1116,7 +1154,7 @@ export class JavaModel {
       if (e === "this") return parseType(cls.name)
       const param = method.params.find((p) => p.name === e)
       if (param) return param.type
-      const local = this.localVariableType(e, cls, method, depth)
+      const local = this.localVariableType(e, cls, method, depth, at)
       if (local) return local
       const field = cls.fields.find((f) => f.name === e)
       if (field) return field.type
@@ -1131,39 +1169,59 @@ export class JavaModel {
     cls: JavaClass,
     method: JavaMethod,
     depth: number,
+    at?: number,
   ): JavaType | undefined {
     const masked = this.mask(method)
     // A name may hold `$`, which a pattern reads as the end of the line.
     const pattern = name.replaceAll("$", "\\$")
+    /**
+     * The declaration nearest before `at`, where the name is used, as a name declared again in
+     * a later block shadows the earlier one; the first one when none comes before it.
+     */
+    const nearest = <T extends { index: number }>(matches: Iterable<T>): T | undefined => {
+      let found: T | undefined
+      for (const m of matches) {
+        if (found && (at === undefined || m.index >= at)) break
+        found = m
+      }
+      return found
+    }
     // Kotlin: `val name: Type = …`, `val name = expr` (the `=` may start the next line), or
     // `val name: Type` set later, when no `=` comes before the next statement.
-    const kt = new RegExp(
-      `\\b(?:val|var)\\s+${pattern}[ \\t]*(?::[ \\t]*([^=\\r\\n;]+?))?\\s*(?:(=)\\s*|(?=[\\r\\n;}]|$))`,
-      "u",
-    ).exec(masked)
+    const kt = nearest(
+      masked.matchAll(
+        new RegExp(
+          `\\b(?:val|var)\\s+${pattern}[ \\t]*(?::[ \\t]*([^=\\r\\n;]+?))?\\s*(?:(=)\\s*|(?=[\\r\\n;}]|$))`,
+          "gu",
+        ),
+      ),
+    )
     if (kt) {
       if (kt[1]) return parseType(kt[1].replace(/\?/g, "").trim())
       if (!kt[2]) return undefined
-      const end = statementEnd(masked, kt.index + kt[0].length)
-      return this.inferType(method.body.slice(kt.index + kt[0].length, end), cls, method, depth + 1)
+      const from = kt.index + kt[0].length
+      const end = statementEnd(masked, from)
+      return this.inferType(method.body.slice(from, end), cls, method, depth + 1, from)
     }
     const re = new RegExp(
       `(?:^|[;{}(\\s])(?:final\\s+)?([\\p{L}_$][\\p{L}\\p{N}\\p{M}_$<>,.\\[\\] ?]*?)\\s+${pattern}\\s*(=|:|;)`,
       "gu",
     )
-    for (const m of masked.matchAll(re)) {
-      const typeText = m[1].trim()
-      if (typeText === "var") {
-        const eq = method.body.indexOf("=", m.index + m[0].length - 1)
-        const end = method.body.indexOf(";", eq)
-        if (eq !== -1 && end !== -1)
-          return this.inferType(method.body.slice(eq + 1, end), cls, method, depth + 1)
-        return undefined
-      }
-      if (/^(return|throw|new|else|import|val)$/.test(typeText)) continue
-      return parseType(typeText)
+    const declarations = function* () {
+      for (const m of masked.matchAll(re))
+        if (!/^(return|throw|new|else|import|val)$/.test(m[1].trim())) yield m
     }
-    return undefined
+    const m = nearest(declarations())
+    if (!m) return undefined
+    const typeText = m[1].trim()
+    if (typeText === "var") {
+      const eq = method.body.indexOf("=", m.index + m[0].length - 1)
+      const end = method.body.indexOf(";", eq)
+      if (eq !== -1 && end !== -1)
+        return this.inferType(method.body.slice(eq + 1, end), cls, method, depth + 1, eq + 1)
+      return undefined
+    }
+    return parseType(typeText)
   }
 
   // ----- Pebble extensions -----
@@ -1365,6 +1423,11 @@ const PAIR_CALL = /(?:kotlin\s*\.\s*)?Pair\s*\(/y
 const BLOCK_THIS = /(?:this\s*\.\s*)?(put|putAll)\s*\(|this\s*\[\s*"(_*)"\s*\]\s*=\s*/y
 /** The same in an `also` block: `it.put(`, `it.putAll(`, or `it["key"] = `. */
 const BLOCK_IT = /it\s*\.\s*(put|putAll)\s*\(|it\s*\[\s*"(_*)"\s*\]\s*=\s*/y
+/** Words whose `(…)` a control-flow block follows: `if (c) {`. */
+const CONTROL_CONDITION = new Set(["if", "for", "while", "catch", "switch", "synchronized", "when"])
+/** Words a control-flow block follows directly: `else {`, Kotlin's `when {`. */
+const CONTROL_BLOCK = new Set(["else", "do", "try", "finally", "when"])
+
 /** Kotlin's map builders, which take pairs. */
 const PAIR_FACTORY = /^(?:mapOf|mutableMapOf|hashMapOf|linkedMapOf|sortedMapOf)\b/
 /** A name at a position. */

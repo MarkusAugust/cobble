@@ -115,6 +115,14 @@ const SHAPES: Record<string, (n: number) => string> = {
     java(
       `    model.addAllAttributes(${'new HashMap<String, Object>() {{ put("a", '.repeat(n)}1${"); }}".repeat(n)});\n`,
     ),
+  "control flow nested deep in a buildMap": (n) =>
+    kotlin(
+      `    model.addAllAttributes(buildMap { ${'if (c) { put("a", 1); '.repeat(n)}${"} ".repeat(n)}})\n`,
+    ),
+  "many control-flow blocks in a double-brace map": (n) =>
+    java(
+      `    model.addAllAttributes(new HashMap<String, Object>() {{\n${numbered(n, (i) => `      if (c) { put("k${i}", ${i}); } else { l.forEach(x -> { put("z", x); }); }\n`)}    }});\n`,
+    ),
   "many Kotlin pairs after comments": (n) =>
     kotlin(
       `    model.addAllAttributes(mapOf(${numbered(n, (i) => `/* c */ "a${i}" to ${i}, `)}"z" to 0))\n`,

@@ -910,6 +910,8 @@ describe("Java text blocks in annotations", () => {
   test("lose their first line break and shared indentation, and keep the closing line's", () => {
     expect(textBlock('"""\n      user"""')).toEqual({ text: "user", offset: 10 })
     expect(textBlock('"""\n    a\n      b\n    """')).toEqual({ text: "a\n  b\n", offset: 8 })
+    // Still being typed, with no closing quotes: every line counts for the indentation.
+    expect(textBlock('"""\n    ab\n      c')).toEqual({ text: "ab\n  c", offset: 8 })
     // Without a line break after the opening quotes it isn't a text block; it is kept as written.
     expect(textBlock('"""x"""')).toEqual({ text: "x", offset: 3 })
   })
