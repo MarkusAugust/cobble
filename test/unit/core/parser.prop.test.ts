@@ -77,6 +77,12 @@ describe("parser properties", () => {
   })
 })
 
+/** The tags that start at or after `from`, with their offsets from there. */
+const shape = (nodes: ast.Node[], from: number) =>
+  nodes
+    .filter((n) => n.type !== "Text" && n.range.start >= from)
+    .map((n) => `${n.type} ${n.range.start - from}-${n.range.end - from}`)
+
 describe("unterminated strings", () => {
   const CUSTOM = { customTags: ["mytag"] }
   const letters = fc.constantFrom(..."abcxyz".split(""))
@@ -128,11 +134,6 @@ describe("unterminated strings", () => {
       })),
   )
 
-  const shape = (nodes: ast.Node[], from: number) =>
-    nodes
-      .filter((n) => n.type !== "Text" && n.range.start >= from)
-      .map((n) => `${n.type} ${n.range.start - from}-${n.range.end - from}`)
-
   test("strings that never close end at their close delimiter and leave later tags alone", () => {
     fc.assert(
       fc.property(heads, separator, validTemplate, (head, sep, t) => {
@@ -160,6 +161,86 @@ describe("unterminated strings", () => {
         const text = head.src + sep + rest
         // The text may well be valid: in `{{ " }}{% import "}}" %}` the string is ` }}{% import `.
         checkParse(text, parse(text, CUSTOM))
+      }),
+    )
+  })
+})
+
+describe("unterminated strings before HTML", () => {
+  /** Attribute values as real templates have them, in either kind of quote. */
+  const value = fc.constantFrom(
+    "/x",
+    "/a/b.html",
+    "/",
+    ".",
+    "?page=2",
+    "#top",
+    "https://example.com/p?a=1&b=2",
+    "/search?q=x&amp;page=2",
+    "x-y z",
+    "main",
+    "",
+    "42",
+    "-1",
+    "color: red; margin: 0",
+    "$count = $count + 1",
+    "@click",
+    "a > b",
+    "{{ url }}",
+    "/u/{{ user.id }}",
+    "{{ a }} {{ b }}",
+  )
+  const attribute = fc
+    .tuple(
+      fc.constantFrom("href", "class", "id", "style", "src", "alt", "action", "title", "value"),
+      fc.constantFrom("", "data-", "data-on-"),
+      value,
+      fc.constantFrom('"', '"', "'"),
+    )
+    .map(([n, prefix, v, q]) => `${prefix}${n}=${q}${v}${q}`)
+  const element = fc
+    .tuple(
+      fc.constantFrom("a", "div", "p", "img", "input", "button", "span"),
+      fc.array(attribute, { maxLength: 3 }),
+      fc.boolean(),
+    )
+    .map(([n, attrs, close]) => `<${[n, ...attrs].join(" ")}>${close ? `</${n}>` : ""}`)
+  const text = fc.constantFrom(
+    "Hello",
+    "Don't stop",
+    "it's",
+    "5 > 3",
+    "a/b",
+    "\n",
+    "\n  ",
+    '"quoted"',
+    "'quoted'",
+    "{{ user.name }}",
+    "{{ 'x' }}",
+    '{{ "y" | upper }}',
+    "{% if a %}x{% endif %}",
+  )
+  const html = fc.array(fc.oneof(element, text), { maxLength: 6 }).map((parts) => parts.join(""))
+  const head = fc.constantFrom(
+    '<p>{{ "abc }}',
+    "<p>{{ 'abc }}",
+    '{{- "abc -}}',
+    '{{ user.name | default("n/a }}',
+    '{% include "x %}',
+    "{% include 'x %}",
+    '{% set label = "x %}',
+  )
+
+  test("the tags after the delimiter keep their structure", () => {
+    fc.assert(
+      fc.property(head, html, html, html, (h, a, b, c) => {
+        const rest = `${a}{% block b %}${b}{% endblock %}${c}`
+        const text = h + rest
+        const r = parse(text)
+        checkParse(text, r)
+        expect(r.diagnostics.filter((d) => d.start >= h.length)).toEqual([])
+        expect(r.diagnostics.map((d) => d.code)).toContain("E001")
+        expect(shape(r.ast.body, h.length)).toEqual(shape(parse(rest).ast.body, 0))
       }),
     )
   })

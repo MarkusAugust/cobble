@@ -293,3 +293,82 @@ describe("statements", () => {
     expect(r.ast.body.map((n) => n.type)).toEqual(["Text", "Print", "Text"])
   })
 })
+
+describe("a string whose closing quote is missing, before HTML", () => {
+  const BODY = "{% block content %}{{ user.name }}{% endblock %}"
+  /** The tag with the unclosed string, and the HTML that comes after it. */
+  const CASES: [string, string][] = [
+    ['<p>{{ "abc }}</p>', `<a href="/x">${BODY}</a>`],
+    ['<p>{{ "abc }}</p>', `<a href="/search?q=pebble&page=2">${BODY}</a>`],
+    ['<p>{{ "abc }}</p>', `<a href="https://example.com/a/b">${BODY}</a>`],
+    ['<p>{{ "abc }}</p>', `<img src="/img/logo.png" alt="">${BODY}`],
+    ['<p>{{ "abc }}</p>', `<a href="/x" class="nav-link active">${BODY}</a>`],
+    ['<p>{{ "abc }}</p>', `<div class="card x-y">${BODY}</div>`],
+    ['<p>{{ "abc }}</p>', `<div id="main">${BODY}</div>`],
+    ['<p>{{ "abc }}</p>', `<p style="color: red; margin: 0">${BODY}</p>`],
+    ['<p>{{ "abc }}</p>', `<div data-user-id="42">${BODY}</div>`],
+    ['<p>{{ "abc }}</p>', `<button data-on-click="$count = $count + 1">${BODY}</button>`],
+    ['<p>{{ "abc }}</p>', `<form action="/save" method="post">${BODY}</form>`],
+    ['<p>{{ "abc }}</p>', `<a href="/">Home</a>${BODY}`],
+    ['<p>{{ "abc }}</p>', `<a href=".">${BODY}</a>`],
+    ['<p>{{ "abc }}</p>', `<a href="#top">${BODY}</a>`],
+    ['<p>{{ "abc }}</p>', `<a href="/u/{{ user.id }}">${BODY}</a>`],
+    ['<p>{{ "abc }}</p>', `<input value="{{ v }}">${BODY}`],
+    ['<p>{{ "abc }}</p>', `<a href="/a">1</a>\n<a href="/b">2</a>\n${BODY}`],
+    ['<p>{{ user.name | default("n/a }}</p>', `<a href="/x">${BODY}</a>`],
+    ["<p>{{ 'abc }}</p>", `<p>Don't stop</p>${BODY}`],
+    ["<p>{{ 'abc }}</p>", `<a href='/x'>${BODY}</a>`],
+    ["<p>{{ 'abc }}</p>", `<p>It's '/x' or '-1'</p>${BODY}`],
+    ['{% include "x %}', `<a href="/x">${BODY}</a>`],
+    ['{% include "x %}', `<a href="/search?q=1&page=2">${BODY}</a>`],
+    ["{% include 'x %}", `<a href='/x'>${BODY}</a>`],
+    ['{% set label = "x %}', `<a href="/x" title="Next">${BODY}</a>`],
+  ]
+
+  for (const [head, html] of CASES) {
+    test(`${head}${html.replace(BODY, "…")}`, () => {
+      const r = parse(head + html)
+      // The tag with the string ends at its delimiter, and nothing after it is reported.
+      expect(r.diagnostics.filter((d) => d.start >= head.length)).toEqual([])
+      expect(r.diagnostics.map((d) => d.code)).toContain("E001")
+      const block = r.ast.body.find((n): n is ast.BlockStatement => n.type === "Block")
+      expect(block?.name?.name).toBe("content")
+      expect(block?.range.start).toBe(head.length + html.indexOf(BODY))
+    })
+  }
+
+  test("the known case is reported exactly", () => {
+    const r = parse(`<p>{{ "abc }}</p><a href="/x">${BODY}</a>`)
+    expect(r.diagnostics.map((d) => [d.code, d.start, d.end])).toEqual([["E001", 6, 7]])
+  })
+
+  test("a valid string that contains the close delimiter stays one string", () => {
+    for (const [text, value] of [
+      ['{{ "a }} b" }}', "a }} b"],
+      ["{{ 'x %} y' | upper }}", "x %} y"],
+      ['{{ "a }}" | default("b") | upper }}', "a }}"],
+      ['{{ "a }}" is not empty }}', "a }}"],
+      ['{{ "a }}" ? "b" : "c" }}', "a }}"],
+      ['{{ "a }}" ~ x.y(1)[0] ~ "/" }}', "a }}"],
+      ['{{ "a }}" .. "b" }}', "a }}"],
+      ['{{ f("x }}", y = "z") }}', "x }}"],
+      ['{{ ["a }}", -1][0] }}', "a }}"],
+      ['{{ {"k": "a }}"}["k"] }}', "a }}"],
+      ['{{ {"a }}": 1} }}', "a }}"],
+      ['{{ "a }}" ~ "#{ "b" ~ c }" }}', "a }}"],
+      ['{{- "a }}" -}}', "a }}"],
+      ['{% include "a %}" with {"k": "v }}"} %}', "a %}"],
+      ['{% import "a %}" as m %}', "a %}"],
+      ['{% from "a %}" import x as y, z %}', "a %}"],
+      ['{% set x = "a %}" ~ (b) %}', "a %}"],
+      ['{% if "a %}" equals b %}{% endif %}', "a %}"],
+      ['{% macro m(a = "x %}") %}{% endmacro %}', "x %}"],
+      ['{% block "a %}" %}{% endblock %}', "a %}"],
+    ]) {
+      const r = parse(text)
+      expect(r.diagnostics, text).toEqual([])
+      const strings = r.tokens.filter((t) => t.kind === "string").map((t) => t.value)
+      expect(strings, text).toContain(value)
+    }
+  })
+})
