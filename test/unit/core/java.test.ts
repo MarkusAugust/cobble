@@ -9,6 +9,7 @@ import {
   parseKotlin,
   parseType,
   splitArgs,
+  textBlock,
 } from "../../../src/core"
 import { matchBrackets, tokenizeJava } from "../../../src/core/java/tokens"
 
@@ -902,5 +903,14 @@ describe("names Spring derives from a type, as Conventions does", () => {
       "branch:Branch",
       "itemList:List<Item>",
     ])
+  })
+})
+
+describe("Java text blocks in annotations", () => {
+  test("lose their first line break and shared indentation, and keep the closing line's", () => {
+    expect(textBlock('"""\n      user"""')).toEqual({ text: "user", offset: 10 })
+    expect(textBlock('"""\n    a\n      b\n    """')).toEqual({ text: "a\n  b\n", offset: 8 })
+    // Without a line break after the opening quotes it isn't a text block; it is kept as written.
+    expect(textBlock('"""x"""')).toEqual({ text: "x", offset: 3 })
   })
 })

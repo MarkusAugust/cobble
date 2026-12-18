@@ -161,10 +161,8 @@ const decapitalize = (s: string) => (/^\p{Lu}\p{Lu}/u.test(s) ? s : lowerFirst(s
  * from the value.
  */
 function conventionName(type: JavaType): string | undefined {
-  if (type.name === "Array") {
-    const element = type.args[0]
-    return element ? `${decapitalize(element.name)}List` : undefined
-  }
+  // `Array` without an element is a class of that name, not an array.
+  if (type.name === "Array" && type.args[0]) return `${decapitalize(type.args[0].name)}List`
   if (PRIMITIVE_ARRAYS[type.name]) return `${PRIMITIVE_ARRAYS[type.name]}List`
   if (NAMED_BY_ELEMENT.has(type.name)) {
     const element = type.args[0]
@@ -174,7 +172,7 @@ function conventionName(type: JavaType): string | undefined {
     // Spring takes the value's raw class, without looking into it, and Object when it isn't
     // written: `Mono<List<Account>>` is `listMono`, `Flux<?>` is `objectFlux`.
     const value = type.args[0]
-    return `${decapitalize(!value || unknown(value) ? "Object" : value.name)}${type.name}`
+    return `${decapitalize(value?.name ?? "Object")}${type.name}`
   }
   return decapitalize(type.name)
 }
@@ -421,8 +419,7 @@ export class JavaModel {
           methodName: m.name,
           filePath: cls.filePath,
           // A name given in the annotation leads to its quotes, like every other key.
-          offset:
-            modelAttr.value === undefined ? m.nameOffset : (modelAttr.valueOffset ?? m.nameOffset),
+          offset: modelAttr.valueOffset ?? m.nameOffset,
           global: isAdvice,
         }
         if (isAdvice) this.globalAttributes.push(attr)
@@ -987,7 +984,7 @@ export class JavaModel {
           className: cls.name,
           methodName: method.name,
           filePath: cls.filePath,
-          offset: ann?.value === undefined ? p.nameOffset : (ann.valueOffset ?? p.nameOffset),
+          offset: ann?.valueOffset ?? p.nameOffset,
           global: false,
         })
     }
@@ -1138,13 +1135,14 @@ export class JavaModel {
     const masked = this.mask(method)
     // A name may hold `$`, which a pattern reads as the end of the line.
     const pattern = name.replaceAll("$", "\\$")
-    // Kotlin: val name: Type = … / val name = expr
+    // Kotlin: `val name: Type = …`, `val name = expr`, or `val name: Type` set later.
     const kt = new RegExp(
-      `\\b(?:val|var)\\s+${pattern}\\s*(?::\\s*([^=\\r\\n]+?))?\\s*=\\s*`,
+      `\\b(?:val|var)\\s+${pattern}[ \\t]*(?::[ \\t]*([^=\\r\\n;]+?))?[ \\t]*(?:(=)\\s*|(?=[\\r\\n;}]|$))`,
       "u",
     ).exec(masked)
     if (kt) {
       if (kt[1]) return parseType(kt[1].replace(/\?/g, "").trim())
+      if (!kt[2]) return undefined
       const end = statementEnd(masked, kt.index + kt[0].length)
       return this.inferType(method.body.slice(kt.index + kt[0].length, end), cls, method, depth + 1)
     }
@@ -1161,7 +1159,7 @@ export class JavaModel {
           return this.inferType(method.body.slice(eq + 1, end), cls, method, depth + 1)
         return undefined
       }
-      if (/^(return|throw|new|else|import)$/.test(typeText)) continue
+      if (/^(return|throw|new|else|import|val)$/.test(typeText)) continue
       return parseType(typeText)
     }
     return undefined

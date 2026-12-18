@@ -90,12 +90,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Kotlin pair written without a space before `to`, as in `mapOf("a"to 1)`, gives its key.
 - An unnamed `@ModelAttribute` method or parameter gets the name Spring gives it: a
   `List<Category>` or a `Category[]` is `categoryList` instead of `list`, a `Mono<Account>` is
-  `accountMono`, and a type such as `URL` keeps its capitals. A collection whose element type
-  isn't written, such as a raw `List`, is left out, since only its value tells Spring the name.
+  `accountMono` (and a `Mono<List<Account>>` is `listMono`, as Spring takes only the outer class),
+  and a type such as `URL` keeps its capitals. A collection whose element type isn't written,
+  such as a raw `List`, `List<?>` or Kotlin's `List<*>`, is left out, since only its value tells
+  Spring the name.
 - `@ModelAttribute(name = "signup")` names the attribute `signup`, as Spring reads it, instead of
   naming it after the type.
 - In a Kotlin file with lone `\r` line breaks, an attribute set from a variable, as in
   `model["qa"] = v0`, gets the variable's type instead of `Object`.
+- A Kotlin local declared with its type and set later, as in `val u: User` and then `u = User()`,
+  gives an attribute set from it the type `User` instead of `val`.
+- A name given as a Java text block, as in `@ModelAttribute("""` and `user"""` on the next line,
+  is `user`, without the line break and indentation before it.
 - The type of a local variable whose name holds a `$`, such as `u$1`, is found.
 - A method that adds thousands of attributes, or passes one map many times, and a view rendered
   by thousands of controllers, are read in time that grows in proportion to their number, as
