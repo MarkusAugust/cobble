@@ -431,11 +431,13 @@ describe("a string whose closing quote is missing, before HTML", () => {
     ['{{ "a }}" ~ b.c }}', true],
     ['{{ "a }}" ~ list.0 }}', true],
     ['{{ "a }}" ~ x.contains(y) }}', true],
+    ['{{ "a }}" ~ x.+ }}', false],
     ['{{ "a }}".("b") }}', false],
     ['{{ "a }}" . "b" }}', false],
     ['{{ "a }}"[0] }}', true],
     ['{{ "a }}" ~ f(1) }}', true],
     ['{{ "a }}" (b) }}', false],
+    ['{{ "a }}" ~ 1(2) }}', false],
     ['{{ "a }}" ~ (b)(c) }}', false],
     ['{{ f("a }}") }}', true],
     ['{{ ["a }}"] }}', true],
@@ -457,6 +459,8 @@ describe("a string whose closing quote is missing, before HTML", () => {
     ['{{ "a }}" ~ (b) }}', true],
     ['{{ "a }}" ~ [b, c][0] }}', true],
     ['{{ "a }}" ~ {"k": b} }}', true],
+    // In `{% %}`, `%}` ends the tag also in a map, as while typing `{"k": 1 %}`.
+    ['{% set x = "a %}" ~ {"k": 1 %}', true],
     // In a map, `}}` closes two maps, not the tag.
     ['{{ "a }}" ~ {"k": {"j": 1}} }}', true],
     ['{{ "a }}" ~ {"k": {"j": 1}} b }}', false],
@@ -465,6 +469,7 @@ describe("a string whose closing quote is missing, before HTML", () => {
     ['{{ "a }}" , . }}', false],
     ['{{ "a }}" ~ * b }}', false],
     ['{{ "a }}" ?: b }}', true],
+    ['{{ "a }}" ~ : }}', false],
     // Half typed: the tag may end where an operand or a name is still missing, or in a bracket.
     ['{{ "a }}" ~ }}', true],
     ['{{ "a }}" | }}', true],
