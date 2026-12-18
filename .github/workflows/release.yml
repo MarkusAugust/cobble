@@ -22,6 +22,20 @@ jobs:
             echo "package.json version v$version does not match tag ${GITHUB_REF_NAME}"
             exit 1
           fi
+      # The release notes are this version's section of CHANGELOG.md. Read them before anything
+      # is published, so a missing section stops the release instead of leaving it half done.
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '
+            index($0, "## [" v "]") == 1 { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+            echo "CHANGELOG.md has no section for $version"
+            exit 1
+          fi
       - run: bun run check
       # The same integration tests as CI, so a tag can't publish what they would have stopped.
       - uses: actions/setup-node@v7
@@ -39,6 +53,6 @@ jobs:
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
       - name: Create GitHub release
-        run: gh release create "${GITHUB_REF_NAME}" *.vsix --generate-notes
+        run: gh release create "${GITHUB_REF_NAME}" *.vsix --notes-file "$RUNNER_TEMP/notes.md"
         env:
           GH_TOKEN: ${{ github.token }}
