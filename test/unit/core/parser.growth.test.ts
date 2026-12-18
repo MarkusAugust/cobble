@@ -38,6 +38,9 @@ const SHAPES: Record<string, (n: number) => string> = {
     `<p class="a">{{ f("\n{% if a %}<b title='x'>{{ y.\n</b>{% endif %}{% for i in\n`.repeat(n),
   "valid strings with tags in them in one tag": (n) => `{{ ${'"{{ a }}" ~ '.repeat(n)}"" }}`,
   "strings with tags in them before half-typed tags": (n) => '{% x "{% y %}" {{ "{{ z '.repeat(n),
+  "half-typed interpolations before tags": (n) =>
+    '<p>{{ "Hei #{\n<a href="#x" class="y">{% if a %}{{ b }}{% endif %}\n'.repeat(n),
+  "interpolations and comments on one line": (n) => '{{ "a #{#{ "#{# '.repeat(n),
 }
 
 function fastest(text: string): number {

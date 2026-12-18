@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { analyze } from "../../../src/core"
 import type * as ast from "../../../src/core/ast"
 import { lex } from "../../../src/core/lexer"
 import { parse } from "../../../src/core/parser"
@@ -616,6 +617,11 @@ describe("a tag whose close delimiter is missing", () => {
     "{% block b",
     "{% set x = [",
     "{% set x = {",
+    '{{ "Hei #{',
+    '{{ "Hei #',
+    '{{ "Hei #{ x',
+    "{{ 'Hei #{",
+    '{{ order.total is null ? "-" : order.total | numberformat("#',
   ]
   for (const [where, offset] of POINTS) {
     for (const fragment of FRAGMENTS) {
@@ -641,14 +647,23 @@ describe("a tag whose close delimiter is missing", () => {
   })
 
   test("the unclosed tag is reported on its own opening delimiter and ends before the next tag", () => {
-    const text = "<p>{{ user.\n</p>{% block b %}{{ x }}{% endblock %}"
-    const r = parse(text)
+    const oneLine = "<p>{{ user. </p>{% block b %}{{ x }}{% endblock %}"
+    const r = parse(oneLine)
     expect(r.diagnostics.map((d) => [d.code, d.start, d.end])).toEqual([
       ["E001", 3, 5],
       ["E006", 12, 13],
     ])
     expect(r.ast.body.map((n) => n.type)).toEqual(["Text", "Print", "Block"])
-    expect(r.ast.body[1].range).toEqual({ start: 3, end: text.indexOf("{% block") })
+    expect(r.ast.body[1].range).toEqual({ start: 3, end: oneLine.indexOf("{% block") })
+    // When the next tag is on a later line, the unclosed one ends on its own line.
+    const lines = "<p>{{ user. \n</p>{% block b %}{{ x }}{% endblock %}"
+    const l = parse(lines)
+    expect(l.diagnostics.map((d) => [d.code, d.start, d.end])).toEqual([
+      ["E001", 3, 5],
+      ["E006", 12, 12],
+    ])
+    expect(l.ast.body.map((n) => n.type)).toEqual(["Text", "Print", "Text", "Block"])
+    expect(l.ast.body[1].range).toEqual({ start: 3, end: 12 })
   })
 
   test("a brace typed right before a tag belongs to the unclosed tag", () => {
@@ -662,6 +677,53 @@ describe("a tag whose close delimiter is missing", () => {
     }
   })
 
+  test("an interpolation left open ends where its tag does", () => {
+    for (const [fragment, next] of [
+      ['{{ "Hei #{', '">\n  {% block cardBody %}{% endblock %}'],
+      ['{{ "Hei #{', "{% if a %}{% endif %}"],
+      ['{{ "Hei #', "{{ y }}"],
+      ['{{ "Hei #{ x', " }}\n{% if a %}{% else %}{% endif %}"],
+      ['{{ "#{ "a', " }}\n{% if a %}{% else %}{% endif %}"],
+    ]) {
+      checkHalfTyped(next, 0, fragment)
+    }
+    // `#{#` is an interpolation being typed, unless a comment closes on its line.
+    for (const [before, fragment, after] of [
+      ['<a href="', '{{ "Hei #{', '#top"\n   class="x">\n{% if a %}{% else %}{% endif %}'],
+      ["<style>a { color: ", '{{ "Hei #{', "#b00020; }\n</style>\n{% block b %}{% endblock %}"],
+      ["<p>", '{{ "Hei #', "{# note #}\n{% if a %}{% else %}{% endif %}"],
+    ]) {
+      checkHalfTyped(before + after, before.length, fragment)
+    }
+    expect(codes('{{ "#{ x }}" }}')).toEqual([])
+    expect(codes('{{ "#{ {"a": 1}}}" }}')).toEqual([])
+  })
+
+  test("errors in a tag left open stay on its own line", () => {
+    for (const [line, next] of [
+      ['<label>{% include "f.peb" %} {% include ', '\n  {{ field("email") }}'],
+      ['{{ order.total is null ? "-" : order.total | numberformat("#', "\n<p>{{ x }}</p>"],
+      ["{{ user.", "\n\n  {% if a %}{% endif %}"],
+      ["{% if a and", "  \n{% if b %}{% endif %}"],
+    ]) {
+      const r = parse(line + next)
+      expect(
+        r.diagnostics.filter((d) => d.end > line.length + (/^ +/.exec(next)?.[0].length ?? 0)),
+        line,
+      ).toEqual([])
+    }
+  })
+
+  test("a tag left open declares nothing", () => {
+    for (const fragment of ["{% set ", '{% import "forms.peb" as ', '{% from "f.peb" import ']) {
+      const text = `<section class="${fragment}orders">\n{% for o in orders %}{% endfor %}`
+      const a = analyze(text)
+      expect(a.model.sets, fragment).toEqual([])
+      expect(a.model.imports, fragment).toEqual([])
+    }
+    expect(analyze('{% extends "base.peb').model.extends).toBeFalsy()
+  })
+
   test("a comment ends an unclosed tag too", () => {
     checkHalfTyped("<p>{# note #}</p>{% block b %}{% endblock %}", 3, "{{ x.")
     expect(parse("{{ x.{# note #}").ast.body.map((n) => n.type)).toEqual(["Print", "Comment"])
@@ -671,17 +733,21 @@ describe("a tag whose close delimiter is missing", () => {
     expect(codes("{% if a\n<p>{% block b %}{% endblock %}")).toEqual(["E001"])
     expect(parse("{% if a\n{% block b %}{% endblock %}").ast.body.map((n) => n.type)).toEqual([
       "Unknown",
+      "Text",
       "Block",
     ])
     expect(codes("{% if a %}x{% endif\n{% endif %}")).toEqual(["E001"])
   })
 
-  test("a string that runs into the next tag ends before it", () => {
+  test("a string that runs into the next tag ends before it, at its line break if it has one", () => {
     const text = '{{ f("<p>\n{% block b %}{{ x }}{% endblock %}<a href="/x">'
     const r = parse(text)
-    expect(r.tokens[3]).toMatchObject({ kind: "string", value: "<p>\n", unterminated: true })
-    expect(r.diagnostics.every((d) => d.start <= text.indexOf("{% block"))).toBe(true)
-    expect(r.ast.body.map((n) => n.type)).toEqual(["Print", "Block", "Text"])
+    expect(r.tokens[3]).toMatchObject({ kind: "string", value: "<p>", unterminated: true })
+    expect(r.diagnostics.every((d) => d.end <= text.indexOf("\n"))).toBe(true)
+    expect(r.ast.body.map((n) => n.type)).toEqual(["Print", "Text", "Block", "Text"])
+    const oneLine = parse('{{ f("<p>{% block b %}{% endblock %}')
+    expect(oneLine.tokens[3]).toMatchObject({ kind: "string", value: "<p>", unterminated: true })
+    expect(oneLine.ast.body.map((n) => n.type)).toEqual(["Print", "Block"])
   })
 
   test("valid strings that contain a tag's opening delimiter stay whole", () => {

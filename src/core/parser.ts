@@ -159,13 +159,13 @@ class Parser {
         case "executeOpen": {
           const nameToken = this.peek()
           const name = nameToken.kind === "name" ? nameToken.value : ""
-          const closes = closesTag.get(name)
-          // A tag still being typed, without its `%}`, neither opens nor closes a block, so the
-          // tags after it keep their structure.
-          if ((closes || tagByName.get(name)?.block) && !this.tagIsClosed()) {
-            nodes.push(this.parseUnknownStatement(false))
+          // A tag still being typed, without its `%}`, neither opens nor closes a block, nor
+          // declares anything, so the tags after it keep their structure and meaning.
+          if (!this.tagIsClosed()) {
+            nodes.push(this.parseUnclosedStatement())
             break
           }
+          const closes = closesTag.get(name)
           if (stops.includes(name)) return { nodes, stopped: name }
           if (closes) {
             const innermost = openStack[openStack.length - 1]
@@ -330,6 +330,21 @@ class Parser {
       range: r,
       openRange: r,
       tagRange: tokenRange(nameToken),
+    }
+  }
+
+  /** Consumes a `{% … ` tag without its `%}`, as an Unknown statement. */
+  private parseUnclosedStatement(): ast.UnknownStatement {
+    const open = this.advance()
+    const nameToken = this.is("name") ? this.current : undefined
+    const end = this.skipToClose("executeClose")
+    const r = range(open.start, end)
+    return {
+      type: "Unknown",
+      tag: nameToken?.value ?? "",
+      range: r,
+      openRange: r,
+      tagRange: nameToken ? tokenRange(nameToken) : range(open.end, open.end),
     }
   }
 

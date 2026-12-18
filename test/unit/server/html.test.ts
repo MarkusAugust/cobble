@@ -31,4 +31,13 @@ describe("html delegation", () => {
     expect(delegate.foldingRanges(d, regions)).toEqual([{ startLine: 0, endLine: 2 }])
     expect(delegate.symbols(d, regions).map((s) => s.name)).toEqual(["div"])
   })
+  test("a tag left open in an attribute keeps the html around it", () => {
+    const text =
+      '<div id="counter">\n  <span data-text="$coun{{t">{{ initialCount }}</span>\n' +
+      '  <input type="text">\n  <div class="hint">x</div>\n  <button>Go</button>\n</div>\n'
+    const names = (symbols: { name: string; children?: unknown[] }[]): string[] =>
+      symbols.flatMap((s) => [s.name, ...names((s.children ?? []) as typeof symbols)])
+    const symbols = new HtmlDelegate().symbols(doc(text), analyze(text).regions)
+    expect(names(symbols)).toEqual(["div#counter", "span", "input", "div.hint", "button"])
+  })
 })

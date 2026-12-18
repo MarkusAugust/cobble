@@ -119,6 +119,18 @@ class Lexer {
    * it were read by Pebble's rules then, so they are lexed that way without reading it again.
    */
   private acceptedUntil = 0
+  /**
+   * True while a string is scanned to be cut. Strings in its interpolations then end at the same
+   * delimiters it does, and so do the interpolations, so none of them reads past the tag.
+   */
+  private cutting = false
+  /** Where the content of the tag being lexed starts, and how many diagnostics came before. */
+  private tagStart = 0
+  private tagDiagnostics = 0
+  /** Where a string being cut ends at the latest: its first line break, see `cutString`. */
+  private stopAt = -1
+  /** Set when a string was cut at a line break, which ends its tag there too. */
+  private cutAtLineBreak = false
   private readonly budget: number
   readonly tokens: Token[] = []
   readonly diagnostics: Diagnostic[] = []
@@ -256,6 +268,8 @@ class Lexer {
     const openLen = trim ? 3 : 2
     this.push(openKind, this.text.slice(start, start + openLen), start, start + openLen, { trim })
     this.pos = start + openLen
+    this.tagStart = this.pos
+    this.tagDiagnostics = this.diagnostics.length
     this.blockClose = state === "print" ? "}}" : "%}"
     if (state === "execute") {
       NAME_AFTER_SPACE.lastIndex = this.pos
@@ -288,16 +302,22 @@ class Lexer {
     let parenDepth = 0
     let curlyDepth = 0
     for (;;) {
+      const tokenEnd = this.pos
       this.skipWhitespace()
       if (this.pos >= this.text.length) return false
       if (this.atOpen()) {
-        // A tag left without its close delimiter ends before the next tag, which keeps the rest
-        // of the file intact. An empty close token marks where it ends.
+        if (close) this.endUnclosed(out, close, tokenEnd)
+        return false
+      }
+      if (!close && this.cutting && (this.atBlockClose() || this.atStop())) return false
+      if (!close && this.text[this.pos] === "}" && curlyDepth === 0) return true
+      const token = this.readToken(state === "execute" || curlyDepth === 0 ? close : null)
+      if (this.cutAtLineBreak) {
+        this.cutAtLineBreak = false
+        out.push(token)
         if (close) out.push({ kind: close, value: "", start: this.pos, end: this.pos })
         return false
       }
-      if (!close && this.text[this.pos] === "}" && curlyDepth === 0) return true
-      const token = this.readToken(state === "execute" || curlyDepth === 0 ? close : null)
       const { kind, value: ch, start } = token
       if (kind === close) {
         out.push(token)
@@ -375,7 +395,7 @@ class Lexer {
       this.reachesEnd[quote].has(start) ||
       (!this.customTag && this.cutAfterClose[quote].get(start) === this.blockClose)
     ) {
-      return this.scanString(quote, true).token
+      return this.cutString(quote)
     }
     const diagnostics = this.diagnostics.length
     const scanned = this.scanString(quote, false)
@@ -387,7 +407,100 @@ class Lexer {
     this.wasted += this.pos - start
     this.pos = start
     this.diagnostics.length = diagnostics
-    return this.scanString(quote, true).token
+    return this.cutString(quote)
+  }
+
+  /**
+   * Ends a tag left without its close delimiter, at the open delimiter of the next tag, which
+   * keeps the rest of the file intact. When that is on a later line, the tag ends on its first
+   * line: what it read on the lines after that is dropped, with its diagnostics, and a string
+   * running onto them is cut at the line break. An empty close token marks where it ends, after
+   * its last token and the spaces after it, so its errors stay on the line being typed.
+   */
+  private endUnclosed(out: Token[], close: "printClose" | "executeClose", tokenEnd: number) {
+    const next = this.pos
+    let end = tokenEnd
+    let lineBreak = this.tagStart
+    while (lineBreak < next && this.text[lineBreak] !== "\n" && this.text[lineBreak] !== "\r")
+      lineBreak++
+    if (lineBreak < next) {
+      const dropFrom = (offset: number) => {
+        let keep = this.tagDiagnostics
+        for (let i = this.tagDiagnostics; i < this.diagnostics.length; i++)
+          if (this.diagnostics[i].start < offset) this.diagnostics[keep++] = this.diagnostics[i]
+        this.diagnostics.length = keep
+      }
+      while ((out.at(-1)?.end ?? 0) > lineBreak && (out.at(-1)?.start ?? 0) >= this.tagStart) {
+        const last = out.pop() as Token
+        if (last.kind !== "string" || last.start >= lineBreak) continue
+        dropFrom(last.start)
+        this.wasted += last.end - last.start
+        this.pos = last.start
+        this.cutting = true
+        this.stopAt = lineBreak
+        try {
+          out.push(this.scanString(last.quote ?? '"', true).token)
+        } finally {
+          this.cutting = false
+          this.stopAt = -1
+        }
+        break
+      }
+      dropFrom(lineBreak)
+      end = Math.max(this.tagStart, out.at(-1)?.end ?? this.tagStart)
+    }
+    while (this.text[end] === " " || this.text[end] === "\t") end++
+    this.pos = Math.min(end, next)
+    out.push({ kind: close, value: "", start: this.pos, end: this.pos })
+  }
+
+  /**
+   * Scans a string to be cut. One cut before another tag on a later line than its quote is
+   * scanned again and ends at its first line break, and so does its tag, so that both stay on
+   * the line being typed instead of taking in the HTML up to that tag.
+   */
+  private cutString(quote: '"' | "'"): Token {
+    const start = this.pos
+    const diagnostics = this.diagnostics.length
+    this.cutting = true
+    try {
+      const token = this.scanString(quote, true).token
+      const lineBreak = this.atOpen() ? this.text.slice(start, this.pos).search(/[\r\n]/) : -1
+      if (lineBreak === -1) return token
+      this.wasted += this.pos - start
+      this.pos = start
+      this.diagnostics.length = diagnostics
+      this.stopAt = start + lineBreak
+      this.cutAtLineBreak = true
+      return this.scanString(quote, true).token
+    } finally {
+      this.cutting = false
+      this.stopAt = -1
+    }
+  }
+
+  /** At `#{#`: true unless a comment `{# … #}` closes on this line. */
+  private interpolationFirst(): boolean {
+    if (this.text[this.pos + 2] !== "#") return false
+    const from = this.pos + 3
+    const lineEnd = Math.min(this.nextOf("\n", from), this.nextOf("\r", from))
+    return this.nextOf("#}", from) > lineEnd
+  }
+
+  /** Where `what` next occurs from `from`, remembered so that scans going forward stay linear. */
+  private nextOf(what: string, from: number): number {
+    const memo = this.next.get(what)
+    if (memo && memo.from <= from && from <= memo.at) return memo.at
+    let at = this.text.indexOf(what, from)
+    if (at === -1) at = this.text.length
+    this.next.set(what, { from, at })
+    return at
+  }
+
+  private readonly next = new Map<string, { from: number; at: number }>()
+
+  private atStop(): boolean {
+    return this.stopAt !== -1 && this.pos >= this.stopAt
   }
 
   /**
@@ -398,13 +511,17 @@ class Lexer {
   private scanString(
     quote: '"' | "'",
     cut: boolean,
-  ): { token: Token; sawBoundary: boolean; escapedQuotes: number[] } {
+  ): {
+    token: Token
+    /** The string passed its block's close delimiter or the open delimiter of a tag. */
+    sawBoundary: boolean
+    escapedQuotes: number[]
+  } {
     const start = this.pos
     this.pos += 1
     const parts: StringPart[] = []
     let textStart = this.pos
     let raw = ""
-    let sawBoundary = false
     /** Quotes this string skipped as escapes: a string opening at one ends where this one does. */
     const escapedQuotes: number[] = []
     const flushText = () => {
@@ -437,13 +554,17 @@ class Lexer {
       if (ch === quote) {
         flushText()
         this.pos += 1
-        return { token: token(false), sawBoundary, escapedQuotes }
+        return { token: token(false), sawBoundary: this.hasBoundary(start + 1), escapedQuotes }
       }
-      if (this.stringDepth === 0 && (this.atBlockClose() || this.atOpen())) {
-        if (cut) break
-        sawBoundary = true
-      }
-      if (quote === '"' && ch === "#" && this.text[this.pos + 1] === "{") {
+      if ((cut || this.cutting) && (this.atBlockClose() || this.atOpen() || this.atStop())) break
+      // In `"#{{ x }}`, half typed before a tag, the tag comes first when the string is cut. So
+      // does a comment in `"#{# c #}`, but in `"#{#fff` the interpolation is being typed.
+      if (
+        quote === '"' &&
+        ch === "#" &&
+        this.text[this.pos + 1] === "{" &&
+        !((cut || this.cutting) && this.atOpen(this.pos + 1) && !this.interpolationFirst())
+      ) {
         if (this.stringDepth < MAX_NESTING_DEPTH) {
           flushText()
           const exprStart = this.pos
@@ -471,7 +592,7 @@ class Lexer {
     }
     flushText()
     this.error("E001", `Unterminated string: expected ${quote}`, start, start + 1)
-    return { token: token(true), sawBoundary, escapedQuotes }
+    return { token: token(true), sawBoundary: this.hasBoundary(start + 1), escapedQuotes }
   }
 
   /**
@@ -479,12 +600,27 @@ class Lexer {
    * key is a map written without a space, like `{{"a": 1}: 2}`, so it starts the next tag. In a
    * run like `{{%` or `{{{`, the tag starts at the last delimiter, after a brace being typed.
    */
-  private atOpen(): boolean {
-    if (this.text[this.pos] !== "{") return false
-    const next = this.text[this.pos + 1]
+  private atOpen(at = this.pos): boolean {
+    if (this.text[at] !== "{") return false
+    const next = this.text[at + 1]
     if (next === "%" || next === "#") return true
-    const after = this.text[this.pos + 2]
+    const after = this.text[at + 2]
     return next === "{" && after !== "{" && after !== "%" && after !== "#"
+  }
+
+  /**
+   * True when the text from `from` to `pos` holds the block's close delimiter or the open
+   * delimiter of a tag, also in an interpolation or a string in one. Only the top-level string
+   * of a tag is asked, and it has read that text already, so this costs no more than it did.
+   */
+  private hasBoundary(from: number): boolean {
+    if (this.stringDepth > 0) return false
+    const close = this.blockClose
+    for (let i = from; i < this.pos; i++) {
+      if (this.text[i] === close[0] && this.text[i + 1] === close[1]) return true
+      if (this.atOpen(i)) return true
+    }
+    return false
   }
 
   /** True at the block's close delimiter, or at the trim marker in front of it. */
