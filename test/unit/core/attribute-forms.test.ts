@@ -10,6 +10,8 @@ interface Case {
   source: string
   /** Attributes per view; a view missing here must not be found. */
   views: Record<string, string[]>
+  /** `@ModelAttribute` parameters, which point at the parameter instead of a key. */
+  params?: string[]
 }
 
 const javaClass = (body: string) => `package a;\nclass C {\n${body}\n}`
@@ -111,6 +113,32 @@ const JAVA: Case[] = [
     ),
     views: { v: ["a", "c:Integer"], w: ["a", "b"] },
   },
+  {
+    name: "a fully qualified java.util.Map.of",
+    source: javaClass('  void f(Context ctx) { ctx.render("v", java.util.Map.of("a", 1)); }'),
+    views: { v: ["a:Integer"] },
+  },
+  {
+    name: "copies of a map into other map classes",
+    source: javaClass(
+      '  void f(Context ctx) {\n    ctx.render("v", new LinkedHashMap<>(Map.of("a", 1)));\n    ctx.render("w", new TreeMap<>(Map.of("b", 1)));\n    ctx.render("u", new ConcurrentHashMap<>(Map.of("c", 1)));\n    ctx.render("t", ImmutableMap.copyOf(Map.of("d", 1)));\n  }',
+    ),
+    views: { v: ["a:Integer"], w: ["b:Integer"], u: ["c:Integer"], t: ["d:Integer"] },
+  },
+  {
+    name: "a copy made from a local map later doesn't change it",
+    source: javaClass(
+      '  void f(Context ctx) {\n    Map<String, Object> m = Map.of("a", 1);\n    ctx.render("v", m);\n    Map<String, Object> n = new HashMap<>(m);\n  }',
+    ),
+    views: { v: ["a:Integer"] },
+  },
+  {
+    // A handler lists each name once, the first time it is added, whatever adds it.
+    name: "attributes added again, from maps, inline or local",
+    source:
+      'package a;\n@Controller\nclass C {\n  @GetMapping("/a") String a(Model model) {\n    model.addAttribute("a", 1);\n    model.addAttribute("a", "s");\n    model.addAllAttributes(Map.of("a", 2, "b", 3));\n    model.addAllAttributes(Map.of("c", 4));\n    model.addAllAttributes(Map.of("f", 1));\n    Map<String, Object> p = Map.of("d", 5);\n    Map<String, Object> q = Map.of("e", 6);\n    model.addAllAttributes(p);\n    model.addAllAttributes(q);\n    return "a";\n  }\n}',
+    views: { a: ["a:Integer", "b:Integer", "c:Integer", "f:Integer", "d:Integer", "e:Integer"] },
+  },
 ]
 
 const KOTLIN: Case[] = [
@@ -151,9 +179,59 @@ const KOTLIN: Case[] = [
       'package a\n@Controller\nclass K {\n  @GetMapping("/a") fun a(model: Model): String {\n    model.addAllAttributes(mapOf("a" to 1),)\n    return "a"\n  }\n}',
     views: { a: ["a:Integer"] },
   },
+  {
+    name: "safe calls and other calls that keep a map's keys",
+    source: route(
+      '    val n = mapOf("a" to 1)\n    call.respondTemplate("v", n?.toMap())\n    call.respondTemplate("t", n?.plus("d" to 2))\n    call.respondTemplate("w", mapOf("b" to 1).toSortedMap())',
+    ),
+    views: { v: ["a:Integer"], t: ["a:Integer", "d:Integer"], w: ["b:Integer"] },
+  },
+  {
+    // `toMap(destination)` puts the entries into the destination and returns it, so the keys
+    // are there, along with whatever the destination held.
+    name: "toMap into a destination keeps the keys",
+    source:
+      'package a\nfun Route.f(dest: MutableMap<String, Any>) {\n  get("/") {\n    call.respondTemplate("u", mapOf("c" to 1).toMap(dest))\n    call.respondTemplate("t", mapOf("d" to 1).toMap(HashMap()))\n  }\n}',
+    views: { u: ["c:Integer"], t: ["d:Integer"] },
+  },
+  {
+    name: "a pair added in up to three brackets, and not when something follows it",
+    source: route(
+      '    val m = mapOf("a" to 1)\n    call.respondTemplate("v", m + ((("b" to 2))))\n    call.respondTemplate("w", m + (((("c" to 3)))))\n    call.respondTemplate("u", m + ("d" to 4).copy())',
+    ),
+    views: { v: ["a:Integer", "b:Integer"], w: ["a:Integer"], u: ["a:Integer"] },
+  },
+  {
+    // `to` is an infix call, which needs no space after a string.
+    name: "a pair written without a space before `to`",
+    source: route('    call.respondTemplate("v", mapOf("a"to 1, "b"to"x"))'),
+    views: { v: ["a:Integer", "b:String"] },
+  },
+  {
+    name: "+= with the map on the next line",
+    source: route(
+      '    val m = mutableMapOf<String, Any>()\n    m +=\n      mapOf("b" to 2)\n    call.respondTemplate("v", m)',
+    ),
+    views: { v: ["b:Integer"] },
+  },
+  {
+    // Through `b`, `c` and `d` the map is past the depth limit, whether added with + or plus.
+    name: "a chain of local maps added past the depth limit",
+    source: route(
+      '    val d = mapOf("x" to 1)\n    val c = d\n    val b = c\n    val m = mutableMapOf("a" to 0)\n    m += b\n    call.respondTemplate("v", m)\n    call.respondTemplate("w", mapOf("a" to 0).plus(b))\n    call.respondTemplate("u", mapOf("a" to 0) + b)',
+    ),
+    views: { v: ["a:Integer"], w: ["a:Integer"], u: ["a:Integer"] },
+  },
+  {
+    name: "a map added to itself and passed again keeps the first type of each key",
+    source:
+      'package a\n@Controller\nclass K {\n  @GetMapping("/a") fun a(model: Model, @ModelAttribute("form") form: Form): String {\n    val m = mutableMapOf("a" to 1)\n    m += m\n    m.putAll(m)\n    model.addAllAttributes(m + m + mapOf("a" to "s"))\n    model.addAttribute("form", 1)\n    call.respondTemplate("v", m + m)\n    call.respondTemplate("v", m)\n    return "a"\n  }\n}',
+    views: { v: ["a:Integer"], a: ["form:Form", "a:Integer"] },
+    params: ["form"],
+  },
 ]
 
-function check(source: string, kotlin: boolean, views: Record<string, string[]>) {
+function check({ source, views, params = [] }: Case, kotlin: boolean) {
   const file = kotlin ? parseKotlin(source, "/K.kt") : parseJava(source, "/C.java")
   const model = new JavaModel([file])
   for (const view of model.viewNames()) expect(Object.keys(views)).toContain(view)
@@ -162,12 +240,21 @@ function check(source: string, kotlin: boolean, views: Record<string, string[]>)
     expect(
       attributes.map((a, i) => (expected[i]?.includes(":") ? `${a.name}:${a.type.raw}` : a.name)),
     ).toEqual(expected)
-    for (const a of attributes)
+    for (const a of attributes.filter((a) => !params.includes(a.name)))
       expect(source.slice(a.offset - 1, a.offset + a.name.length + 1)).toBe(`"${a.name}"`)
   }
 }
 
 describe("attribute forms, case by case", () => {
-  for (const c of JAVA) test(`Java: ${c.name}`, () => check(c.source, false, c.views))
-  for (const c of KOTLIN) test(`Kotlin: ${c.name}`, () => check(c.source, true, c.views))
+  for (const c of JAVA) test(`Java: ${c.name}`, () => check(c, false))
+  for (const c of KOTLIN) test(`Kotlin: ${c.name}`, () => check(c, true))
+})
+
+describe("global attributes", () => {
+  test("a @ControllerAdvice method that adds a name twice lists it once, with the first type", () => {
+    const source =
+      'package a;\n@ControllerAdvice\nclass G {\n  @ModelAttribute void common(Model model) {\n    model.addAttribute("a", 1);\n    model.addAttribute("a", "s");\n  }\n}'
+    const model = new JavaModel([parseJava(source, "/G.java")])
+    expect(model.allGlobalAttributes().map((a) => `${a.name}:${a.type.raw}`)).toEqual(["a:Integer"])
+  })
 })

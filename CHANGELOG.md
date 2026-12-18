@@ -23,9 +23,9 @@ picks up changed custom tags and new workspace folders straight away.
     the map's keys, also when the map is a local variable;
   - `Map.ofEntries(Map.entry("a", 1))`, `Collections.singletonMap`, Guava's `ImmutableMap.of`, and
     copies such as `new HashMap<>(Map.of(…))` and `Map.copyOf(…)` give their keys;
-  - in Kotlin, `mapOf(…) + mapOf(…)`, `+ ("k" to v)`, `.plus(…)`, `.toMap()` and
-    `.toMutableMap()` keep or add keys, and so do `m += "k" to v` and `m += mapOf(…)` on a local
-    map;
+  - in Kotlin, `mapOf(…) + mapOf(…)`, `+ ("k" to v)`, `.plus(…)`, `.toMap()`, `.toMap(dest)`,
+    `.toSortedMap()` and `.toMutableMap()` keep or add keys, and so do `m += "k" to v` and
+    `m += mapOf(…)` on a local map;
   - `putAll(…)` in a handler gives the map's keys, whatever map it is called on, as `put(…)`
     already does, so `model.putAll(…)` on a `ModelMap` counts and so does `other.putAll(…)`;
   - named arguments are read, as in Ktor's `PebbleContent(template = "index.peb", model = …)` and
@@ -85,13 +85,15 @@ picks up changed custom tags and new workspace folders straight away.
   or `mapOf<String, List<Item>>(…)`, are found. So are the keys after a comma in a string, as in
   `Map.of("title", "Hi, you", "n", 1)`, or after a lambda's `->`, which used to be shifted or
   lost, and a Java key named `to`, as in `Map.of("from", from, "to", to)`.
+- A Kotlin pair written without a space before `to`, as in `mapOf("a"to 1)`, gives its key.
 - `@ModelAttribute(name = "signup")` names the attribute `signup`, as Spring reads it, instead of
   naming it after the type.
 - The type of a local variable whose name holds a `$`, such as `u$1`, is found.
-- A method that adds thousands of attributes, or passes one map many times, is read in time that
-  grows in proportion to their number, as long as their values are not local variables or
-  fields, whose types are still looked up one at a time. A map added to itself, as in `m += m`,
-  no longer grows with each addition, which could stop the Java model from loading.
+- A method that adds thousands of attributes, or passes one map many times, and a view rendered
+  by thousands of controllers, are read in time that grows in proportion to their number, as
+  long as the values are not local variables or fields, whose types are still looked up one at a
+  time. A map added to itself, as in `m += m`, no longer grows with each addition, which could
+  stop the Java model from loading.
 - Kotlin's `MutableList`, `MutableSet`, `MutableCollection` and `MutableIterable` give the element
   type in a `for` loop, like `List` does.
 - Java sources are read with a small tokenizer instead of regular expressions, so controllers,
