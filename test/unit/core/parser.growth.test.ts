@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { analyze } from "../../../src/core"
+import { analyze, lex } from "../../../src/core"
 
 /**
  * Parse time must grow roughly linearly with the input. The test compares the time for 10 times
@@ -42,24 +42,28 @@ const SHAPES: Record<string, (n: number) => string> = {
     '<p>{{ "Hei #{\n<a href="#x" class="y">{% if a %}{{ b }}{% endif %}\n'.repeat(n),
   "interpolations and comments on one line": (n) => '{{ "a #{#{ "#{# '.repeat(n),
   // Each enclosing block of an end tag that closes a block further out reads that tag.
+  // A tag left open drops the diagnostics of its later lines, but only those of its own.
+  "tags left open with errors, one per line": (n) => "{{ $ $\n<p>{{ x }}</p>\n".repeat(n),
+  // Each `#{#` looks for the end of its line and for a `#}`, which must not mean reading on.
+  "interpolations before comment delimiters, one per line": (n) => '{{ "#{#\n{{ x }}\n'.repeat(n),
   "a long end tag closing a block several levels up": (n) =>
     `{% if a %}${"{% for x in y %}".repeat(Math.ceil(n / 100))}{% endif ${"x ".repeat(n)}%}`,
 }
 
-function fastest(text: string): number {
+function fastest(text: string, run: (text: string) => unknown = analyze): number {
   let best = Number.POSITIVE_INFINITY
   for (let i = 0; i < 3; i++) {
     const started = performance.now()
-    analyze(text)
+    run(text)
     best = Math.min(best, performance.now() - started)
   }
   return best
 }
 
 /** Doubles the base size until it takes long enough to measure reliably. */
-function baseSize(build: (n: number) => string): number {
+function baseSize(build: (n: number) => string, run: (text: string) => unknown = analyze): number {
   let n = 100
-  while (n < 200_000 && fastest(build(n)) < 2) n *= 2
+  while (n < 200_000 && fastest(build(n), run) < 2) n *= 2
   return n
 }
 
@@ -69,6 +73,27 @@ describe("parse time growth", () => {
       const n = baseSize(build)
       const base = fastest(build(n))
       const large = fastest(build(n * 10))
+      expect(large / base).toBeLessThan(MAX_RATIO)
+    })
+  }
+})
+
+/**
+ * Shapes measured on the lexer alone, where the rest of the analysis costs so much per tag that
+ * the lexer's share of a quadratic only shows at sizes too large for a unit test.
+ */
+const LEXER_SHAPES: Record<string, (n: number) => string> = {
+  // Each `#{#` looks for a `#}` on its line; without remembering the last search, each would
+  // read to the end of the text.
+  "interpolations before comment delimiters": (n) => '{{ "#{#\n'.repeat(n),
+}
+
+describe("lexing time growth", () => {
+  for (const [shape, build] of Object.entries(LEXER_SHAPES)) {
+    test(`${shape}: 10 times the input takes at most ${MAX_RATIO} times as long`, () => {
+      const n = baseSize(build, lex)
+      const base = fastest(build(n), lex)
+      const large = fastest(build(n * 10), lex)
       expect(large / base).toBeLessThan(MAX_RATIO)
     })
   }
