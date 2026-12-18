@@ -11,12 +11,16 @@ import { SymbolKind, TextEdit } from "vscode-languageserver/node"
 import { TextDocument } from "vscode-languageserver-textdocument"
 import {
   type Analysis,
+  type BlockInfo,
   documentLinks as coreDocumentLinks,
   inlayHints as coreInlayHints,
   lensAnchors,
   localReferences,
+  type MacroInfo,
+  macroReferences,
   type Symbol,
   symbolAt,
+  type TemplateEntry,
   type TemplateSettings,
 } from "../core"
 import { toLspRange } from "./convert"
@@ -39,13 +43,25 @@ export class WorkspaceFeatures {
     customTags: string[],
     forRename = false,
   ): Promise<Location[]> {
+    if (symbol.kind === "macro") {
+      const byName = await this.macroLocations(
+        doc,
+        filePath,
+        analysis,
+        [symbol.name],
+        symbol.template,
+        settings,
+        customTags,
+        forRename,
+      )
+      return byName.get(symbol.name) ?? []
+    }
     const out: Location[] = []
     const push = (d: TextDocument, ranges: { start: number; end: number }[]) => {
       for (const r of ranges) out.push({ uri: d.uri, range: toLspRange(d, r) })
     }
     push(doc, localReferences(analysis, symbol, forRename))
     const graph = this.index.graph(settings, customTags)
-    const resolve = this.index.resolver(settings)
 
     if (symbol.kind === "block") {
       for (const parent of await graph.parentChain(filePath, analysis)) {
@@ -65,50 +81,56 @@ export class WorkspaceFeatures {
       return dedupe(out)
     }
 
-    if (symbol.kind === "macro") {
-      // Find the file that defines the macro.
-      let definingFile = filePath
-      if (symbol.template) definingFile = (await resolve(symbol.template, filePath)) ?? undefined
-      if (!definingFile) return out
-      if (definingFile !== filePath) {
-        const defining = await this.index.analysisOf(definingFile, customTags)
-        if (defining) {
-          const macro = defining.model.macros.find((m) => m.name === symbol.name)
-          push(
-            docFor(definingFile, defining),
-            localReferences(
-              defining,
-              { kind: "macro", name: symbol.name, range: macro?.nameRange ?? { start: 0, end: 0 } },
-              forRename,
-            ),
-          )
-        }
+    return out
+  }
+
+  /**
+   * References to each of the named macros, as `references` finds them for one, by name. Asking
+   * for every macro in a file at once reads each file once instead of once per macro, and each
+   * template name once per importer instead of once per import of it.
+   */
+  private async macroLocations(
+    doc: TextDocument,
+    filePath: string | undefined,
+    analysis: Analysis,
+    names: string[],
+    template: string | undefined,
+    settings: TemplateSettings,
+    customTags: string[],
+    forRename: boolean,
+  ): Promise<Map<string, Location[]>> {
+    const out = new Map<string, Location[]>(names.map((n) => [n, []]))
+    const push = (d: TextDocument, byName: Map<string, { start: number; end: number }[]>) => {
+      for (const [name, ranges] of byName) {
+        const list = out.get(name)
+        if (list) for (const r of ranges) list.push({ uri: d.uri, range: toLspRange(d, r) })
       }
-      for (const importer of await graph.importersOf(definingFile)) {
-        if (importer.filePath === filePath) continue
-        for (const imp of importer.analysis.model.imports) {
-          if (
-            !imp.ref.literalName ||
-            (await resolve(imp.ref.literalName, importer.filePath)) !== definingFile
-          )
-            continue
-          push(
-            docFor(importer.filePath, importer.analysis),
-            localReferences(
-              importer.analysis,
-              {
-                kind: "macro",
-                name: symbol.name,
-                range: { start: 0, end: 0 },
-                template: imp.ref.literalName,
-              },
-              forRename,
-            ),
-          )
-        }
-      }
-      return dedupe(out)
     }
+    push(doc, macroReferences(analysis, names, template, forRename))
+    const graph = this.index.graph(settings, customTags)
+    const resolve = this.index.resolver(settings)
+    // Find the file that defines the macros.
+    let definingFile = filePath
+    if (template) definingFile = (await resolve(template, filePath)) ?? undefined
+    if (!definingFile) return out
+    if (definingFile !== filePath) {
+      const defining = await this.index.analysisOf(definingFile, customTags)
+      if (defining) push(docFor(definingFile, defining), macroReferences(defining, names))
+    }
+    for (const importer of await graph.importersOf(definingFile)) {
+      if (importer.filePath === filePath) continue
+      const importerDoc = docFor(importer.filePath, importer.analysis)
+      // A second import of the same name finds the same places again, which dedupe drops.
+      const seen = new Set<string>()
+      for (const imp of importer.analysis.model.imports) {
+        const name = imp.ref.literalName
+        if (!name || seen.has(name)) continue
+        seen.add(name)
+        if ((await resolve(name, importer.filePath)) !== definingFile) continue
+        push(importerDoc, macroReferences(importer.analysis, names, name, forRename))
+      }
+    }
+    for (const [name, list] of out) out.set(name, dedupe(list))
     return out
   }
 
@@ -163,29 +185,66 @@ export class WorkspaceFeatures {
         },
       })
     }
-    for (const anchor of lensAnchors(analysis)) {
+    const anchors = lensAnchors(analysis)
+    // Everything the anchors look up, gathered once, so a file with many blocks or macros does
+    // not search all of them, or read every other template, once per anchor.
+    const docs = new Map<string, TextDocument>()
+    const docOf = (entry: TemplateEntry) => {
+      let d = docs.get(entry.filePath)
+      if (!d) {
+        d = docFor(entry.filePath, entry.analysis)
+        docs.set(entry.filePath, d)
+      }
+      return d
+    }
+    const overriddenIn = new Map<string, { parent: TemplateEntry; block: BlockInfo }>()
+    for (const parent of parents)
+      for (const block of parent.analysis.model.blocks)
+        if (!overriddenIn.has(block.name)) overriddenIn.set(block.name, { parent, block })
+    const overriddenBy = new Map<string, { child: TemplateEntry; block: BlockInfo }[]>()
+    for (const child of descendants) {
+      const seen = new Set<string>()
+      for (const block of child.analysis.model.blocks) {
+        if (seen.has(block.name)) continue
+        seen.add(block.name)
+        const list = overriddenBy.get(block.name) ?? []
+        list.push({ child, block })
+        overriddenBy.set(block.name, list)
+      }
+    }
+    const macros = new Map<string, MacroInfo>()
+    for (const m of analysis.model.macros) if (!macros.has(m.name)) macros.set(m.name, m)
+    const macroNames = [...new Set(anchors.flatMap((a) => (a.kind === "macro" ? [a.name] : [])))]
+    const macroRefs =
+      macroNames.length > 0
+        ? await this.macroLocations(
+            doc,
+            filePath,
+            analysis,
+            macroNames,
+            undefined,
+            settings,
+            customTags,
+            false,
+          )
+        : new Map<string, Location[]>()
+    for (const anchor of anchors) {
       const range = toLspRange(doc, anchor.range)
       if (anchor.kind === "block") {
-        const overridden = parents.find((p) =>
-          p.analysis.model.blocks.some((b) => b.name === anchor.name),
-        )
+        const overridden = overriddenIn.get(anchor.name)
         if (overridden) {
-          const block = overridden.analysis.model.blocks.find((b) => b.name === anchor.name)
-          const target = docFor(overridden.filePath, overridden.analysis)
-          if (block) {
-            out.push({
-              range,
-              command: {
-                title: `overrides block in ${this.index.displayName(overridden.filePath, settings)}`,
-                command: "pebble.goTo",
-                arguments: [target.uri, toLspRange(target, block.nameRange)],
-              },
-            })
-          }
+          const { parent, block } = overridden
+          const target = docOf(parent)
+          out.push({
+            range,
+            command: {
+              title: `overrides block in ${this.index.displayName(parent.filePath, settings)}`,
+              command: "pebble.goTo",
+              arguments: [target.uri, toLspRange(target, block.nameRange)],
+            },
+          })
         }
-        const overriders = descendants.filter((d) =>
-          d.analysis.model.blocks.some((b) => b.name === anchor.name),
-        )
+        const overriders = overriddenBy.get(anchor.name) ?? []
         if (overriders.length > 0) {
           out.push({
             range,
@@ -195,32 +254,24 @@ export class WorkspaceFeatures {
               arguments: [
                 doc.uri,
                 range.start,
-                overriders.map((d) => {
-                  const b = d.analysis.model.blocks.find((x) => x.name === anchor.name)
-                  const t = docFor(d.filePath, d.analysis)
-                  return { uri: t.uri, range: b ? toLspRange(t, b.nameRange) : top }
+                overriders.map(({ child, block }) => {
+                  const t = docOf(child)
+                  return { uri: t.uri, range: toLspRange(t, block.nameRange) }
                 }),
               ],
             },
           })
         }
       } else if (anchor.kind === "macro") {
-        const macro = analysis.model.macros.find((m) => m.name === anchor.name)
-        const refs = await this.references(
-          doc,
-          filePath,
-          analysis,
-          { kind: "macro", name: anchor.name, range: macro?.nameRange ?? { start: 0, end: 0 } },
-          settings,
-          customTags,
-        )
-        const usages = refs.filter(
+        const macro = macros.get(anchor.name)
+        const at = macro && doc.positionAt(macro.nameRange.start)
+        const usages = (macroRefs.get(anchor.name) ?? []).filter(
           (r) =>
             !(
               r.uri === doc.uri &&
-              macro &&
-              r.range.start.line === doc.positionAt(macro.nameRange.start).line &&
-              r.range.start.character === doc.positionAt(macro.nameRange.start).character
+              at &&
+              r.range.start.line === at.line &&
+              r.range.start.character === at.character
             ),
         )
         out.push({

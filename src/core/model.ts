@@ -242,7 +242,7 @@ export function resolveVariables(
   model: TemplateModel,
 ): Map<ast.VariableExpr, VariableInScope> {
   const resolved = new Map<ast.VariableExpr, VariableInScope>()
-  const visible = new Map<string, VariableInScope>()
+  const visible = new Map<string, VariableInScope | undefined>()
   // What each `add` replaced, so leaving a body can put the outer variables back.
   const replaced: [string, VariableInScope | undefined][] = []
   const add = (v: VariableInScope) => {
@@ -252,8 +252,9 @@ export function resolveVariables(
   const restore = (mark: number) => {
     while (replaced.length > mark) {
       const [name, previous] = replaced.pop() as [string, VariableInScope | undefined]
-      if (previous) visible.set(name, previous)
-      else visible.delete(name)
+      // Set to undefined rather than deleted: deleting and adding the same names over and over
+      // makes a large map slow down in proportion to its size.
+      visible.set(name, previous)
     }
   }
   const resolve = (node: ast.Node) => {

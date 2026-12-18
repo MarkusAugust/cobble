@@ -17,17 +17,22 @@ const contains = (r: ast.Range, offset: number) => offset >= r.start && offset <
 /** Finds the innermost node and expression at an offset. */
 export function locate(template: ast.Template, offset: number): Located {
   const result: Located = { parents: [], exprChain: [] }
-  walk(template.body, (node) => {
+  // The parents of the last node found. `walk` changes its parents array as it goes, so this
+  // keeps a copy, and updates only the part that changed since the last node found: copying it
+  // whole at every node down a deep nesting would take quadratic time.
+  const path: ast.Statement[] = []
+  walk(template.body, (node, parents) => {
     if (!contains(node.range, offset)) return
     if (node.type === "Text" || node.type === "Comment") return
     result.node = node
+    // A statement at the same depth on both means the same ancestors above it.
+    let same = Math.min(path.length, parents.length)
+    while (same > 0 && path[same - 1] !== parents[same - 1]) same--
+    path.length = same
+    for (let i = same; i < parents.length; i++) path.push(parents[i])
   })
+  result.parents = path
   if (result.node) {
-    // Copying the parents once, for the node found, instead of at every node on the way down.
-    const found = result.node
-    walk(template.body, (node, parents) => {
-      if (node === found) result.parents = [...parents]
-    })
     for (const e of nodeExpressions(result.node)) {
       if (!contains(e.range, offset)) continue
       walkExpr(e, (x) => {

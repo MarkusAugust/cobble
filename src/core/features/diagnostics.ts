@@ -29,8 +29,8 @@ export interface DiagnosticOptions {
 interface Inside {
   inFor: boolean
   inBlock: boolean
-  /** The innermost enclosing macro, linked to the macros around it. */
-  macro?: { params: ast.MacroParam[]; outer?: Inside["macro"] }
+  /** The parameters of the innermost enclosing macro, linked to the macros around it. */
+  macro?: { params: Set<string>; outer?: Inside["macro"] }
 }
 
 const severity = (level: Level): DiagnosticSeverity => (level === "off" ? "hint" : level)
@@ -59,11 +59,13 @@ export function diagnostics(
     insideAt[parents.length + 1] = {
       inFor: inFor || node.type === "For",
       inBlock: inBlock || node.type === "Block",
-      macro: node.type === "Macro" ? { params: node.params, outer: macro } : macro,
+      macro:
+        node.type === "Macro"
+          ? { params: new Set(node.params.map((p) => p.name.name)), outer: macro }
+          : macro,
     }
     const isMacroParam = (name: string) => {
-      for (let m = macro; m; m = m.outer)
-        if (m.params.some((p) => p.name.name === name)) return true
+      for (let m = macro; m; m = m.outer) if (m.params.has(name)) return true
       return false
     }
     if (node.type === "FilterBlock") {
