@@ -1,7 +1,7 @@
 import type { Analysis } from "../analysis"
 import type * as ast from "../ast"
 import { nodeExpressions, walk, walkExpr } from "../ast"
-import { scopeAt } from "../model"
+import { resolveVariables, scopeAt } from "../model"
 import { locate } from "./locate"
 
 export type Symbol =
@@ -212,16 +212,17 @@ export function localReferences(
     return out
   }
   out.push(symbol.definition)
-  forEachExpr(analysis, (e, offset) => {
+  const resolved = resolveVariables(analysis.ast, model)
+  forEachExpr(analysis, (e) => {
     if (e.type !== "Variable" || e.name !== symbol.name) return
-    const v = scopeAt(analysis.ast, model, offset).variables.find((x) => x.name === e.name)
+    const v = resolved.get(e)
     if (v?.range && v.range.start === symbol.definition.start) out.push(e.range)
   })
   return out.sort((a, b) => a.start - b.start)
 }
 
-function forEachExpr(analysis: Analysis, visit: (e: ast.Expr, offset: number) => void) {
+function forEachExpr(analysis: Analysis, visit: (e: ast.Expr) => void) {
   walk(analysis.ast.body, (node) => {
-    for (const expr of nodeExpressions(node)) walkExpr(expr, (e) => visit(e, e.range.start))
+    for (const expr of nodeExpressions(node)) walkExpr(expr, visit)
   })
 }

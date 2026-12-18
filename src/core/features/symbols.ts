@@ -3,8 +3,7 @@ import type * as ast from "../ast"
 import { childBodies } from "../ast"
 import type { DocumentSymbol } from "./types"
 
-function symbolsOf(body: ast.Node[]): DocumentSymbol[] {
-  const out: DocumentSymbol[] = []
+function symbolsOf(body: ast.Node[], out: DocumentSymbol[] = []): DocumentSymbol[] {
   for (const node of body) {
     if (node.type === "Block" && node.name) {
       out.push({
@@ -12,7 +11,7 @@ function symbolsOf(body: ast.Node[]): DocumentSymbol[] {
         kind: "block",
         range: node.range,
         selectionRange: node.name.range,
-        children: childBodies(node).flatMap(symbolsOf),
+        children: childrenOf(node),
       })
     } else if (node.type === "Macro" && node.name) {
       out.push({
@@ -21,7 +20,7 @@ function symbolsOf(body: ast.Node[]): DocumentSymbol[] {
         detail: `(${node.params.map((p) => p.name.name).join(", ")})`,
         range: node.range,
         selectionRange: node.name.range,
-        children: childBodies(node).flatMap(symbolsOf),
+        children: childrenOf(node),
       })
     } else if (node.type === "Set" && node.name) {
       out.push({
@@ -32,9 +31,17 @@ function symbolsOf(body: ast.Node[]): DocumentSymbol[] {
         children: [],
       })
     } else if (node.type !== "Text" && node.type !== "Comment" && node.type !== "Print") {
-      out.push(...childBodies(node).flatMap(symbolsOf))
+      // Into the same list, so symbols under deeply nested ifs and loops are not copied once
+      // for every level.
+      for (const child of childBodies(node)) symbolsOf(child, out)
     }
   }
+  return out
+}
+
+function childrenOf(node: ast.Node): DocumentSymbol[] {
+  const out: DocumentSymbol[] = []
+  for (const child of childBodies(node)) symbolsOf(child, out)
   return out
 }
 

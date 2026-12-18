@@ -339,18 +339,23 @@ export function childBodies(node: Node): Node[][] {
   }
 }
 
-/** Depth-first walk over every node, parents before children. */
+/**
+ * Depth-first walk over every node, parents before children. `parents` is one array that the
+ * walk changes as it goes, so a visitor that keeps it must copy it: a copy for every node would
+ * make deep nesting take quadratic time.
+ */
 export function walk(
   nodes: Node[],
-  visit: (node: Node, parents: Statement[]) => void,
+  visit: (node: Node, parents: readonly Statement[]) => void,
   parents: Statement[] = [],
 ): void {
   for (const node of nodes) {
     visit(node, parents)
     const bodies = childBodies(node)
     if (bodies.length > 0) {
-      const next = [...parents, node as Statement]
-      for (const body of bodies) walk(body, visit, next)
+      parents.push(node as Statement)
+      for (const body of bodies) walk(body, visit, parents)
+      parents.pop()
     }
   }
 }

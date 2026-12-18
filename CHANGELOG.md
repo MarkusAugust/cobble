@@ -170,6 +170,11 @@ picks up changed custom tags and new workspace folders straight away.
     the next line as its type;
   - a string template still being typed, such as `"x ${user.` saved with autosave, no longer
     hides the properties and functions after it.
+- Highlighting of variables and macro parameters keeps up with long templates. It used to take
+  time that grew with the square of the template's length: a chain of 20,000
+  `{% elseif b %}` tags took 2 seconds and now takes under 10 ms. Find references to a `set`
+  variable used many times, the quick fixes for a file with many wrong `{% endblock name %}`
+  tags, and most features in tags nested hundreds of levels deep were slow in the same way.
 
 ## [1.0.3] - 2026-10-05
 

@@ -1,7 +1,7 @@
 import type { Analysis } from "../analysis"
 import type * as ast from "../ast"
 import { nodeExpressions, walk, walkExpr } from "../ast"
-import { scopeAt } from "../model"
+import { resolveVariables } from "../model"
 import type { Spec } from "../spec"
 
 export const semanticTokenTypes = [
@@ -49,8 +49,12 @@ export function semanticTokens(
   }
   const localMacros = new Set(analysis.model.macros.map((m) => m.name))
   const importedMacros = new Set<string>()
-  for (const imp of analysis.model.imports)
+  const importAliases = new Set<string>()
+  for (const imp of analysis.model.imports) {
     for (const n of imp.names ?? []) importedMacros.add((n.alias ?? n.name).name)
+    if (imp.kind === "import" && imp.alias) importAliases.add(imp.alias.name)
+  }
+  const resolved = resolveVariables(analysis.ast, analysis.model)
 
   walk(analysis.ast.body, (node) => {
     if (node.type === "Macro") {
@@ -114,17 +118,12 @@ export function semanticTokens(
                   spec.functions.get(name)?.source === "custom" ? [] : ["defaultLibrary"],
                 )
             } else if (e.callee.type === "Member" && e.callee.object.type === "Variable") {
-              const objectName = e.callee.object.name
-              const alias = analysis.model.imports.find(
-                (i) => i.kind === "import" && i.alias?.name === objectName,
-              )
-              if (alias) push(e.callee.property.range, "macro")
+              if (importAliases.has(e.callee.object.name)) push(e.callee.property.range, "macro")
             }
             break
           case "Variable": {
             if (parent?.type === "Call" && parent.callee === e) break
-            const scope = scopeAt(analysis.ast, analysis.model, e.range.start)
-            const v = scope.variables.find((x) => x.name === e.name)
+            const v = resolved.get(e)
             if (v) {
               const type: SemanticTokenType =
                 v.kind === "macro-parameter" ? "parameter" : "variable"

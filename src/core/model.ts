@@ -1,5 +1,5 @@
 import type * as ast from "./ast"
-import { childBodies, walk } from "./ast"
+import { childBodies, nodeExpressions, walk, walkExpr } from "./ast"
 
 export interface TemplateRef {
   expr: ast.Expr
@@ -145,21 +145,55 @@ export interface Scope {
 
 const contains = (r: ast.Range, offset: number) => offset >= r.start && offset <= r.end
 
+/** The `import … as alias` names, visible in the whole template. */
+function importAliases(model: TemplateModel): VariableInScope[] {
+  return model.imports.flatMap((imp) =>
+    imp.kind === "import" && imp.alias
+      ? [
+          {
+            name: imp.alias.name,
+            kind: "import-alias" as const,
+            range: imp.alias.range,
+            detail: `macros from ${imp.ref.literalName ?? "template"}`,
+          },
+        ]
+      : [],
+  )
+}
+
+/** Variables a for loop or a macro defines inside itself. */
+function introducedBy(node: ast.Node): VariableInScope[] {
+  if (node.type === "For" && node.variable)
+    return [
+      { name: node.variable.name, kind: "loop-variable", range: node.variable.range },
+      {
+        name: "loop",
+        kind: "loop",
+        range: node.tagRange,
+        detail: "loop.index, loop.length, loop.first, loop.last, loop.revindex",
+      },
+    ]
+  if (node.type === "Macro")
+    return [
+      ...node.params.map(
+        (p): VariableInScope => ({
+          name: p.name.name,
+          kind: "macro-parameter",
+          range: p.name.range,
+        }),
+      ),
+      { name: "_context", kind: "context", range: node.tagRange, detail: "the caller's context" },
+    ]
+  return []
+}
+
 /** Variables and enclosing statements visible at an offset. */
 export function scopeAt(template: ast.Template, model: TemplateModel, offset: number): Scope {
   const variables = new Map<string, VariableInScope>()
   const enclosing: ast.Statement[] = []
   // Inner definitions shadow outer ones, and a later `set` replaces an earlier one.
   const add = (v: VariableInScope) => variables.set(v.name, v)
-  for (const imp of model.imports) {
-    if (imp.kind === "import" && imp.alias)
-      add({
-        name: imp.alias.name,
-        kind: "import-alias",
-        range: imp.alias.range,
-        detail: `macros from ${imp.ref.literalName ?? "template"}`,
-      })
-  }
+  for (const v of importAliases(model)) add(v)
 
   function visitBody(body: ast.Node[]) {
     for (const node of body) {
@@ -170,26 +204,10 @@ export function scopeAt(template: ast.Template, model: TemplateModel, offset: nu
       if (!contains(node.range, offset)) continue
       if (node.type === "Text" || node.type === "Comment" || node.type === "Print") return
       enclosing.push(node)
-      if (node.type === "For") {
-        if (node.variable && !(node.elseBody && node.elseRange && offset >= node.elseRange.start)) {
-          add({ name: node.variable.name, kind: "loop-variable", range: node.variable.range })
-          add({
-            name: "loop",
-            kind: "loop",
-            range: node.tagRange,
-            detail: "loop.index, loop.length, loop.first, loop.last, loop.revindex",
-          })
-        }
-      } else if (node.type === "Macro") {
-        for (const p of node.params)
-          add({ name: p.name.name, kind: "macro-parameter", range: p.name.range })
-        add({
-          name: "_context",
-          kind: "context",
-          range: node.tagRange,
-          detail: "the caller's context",
-        })
-      }
+      // The loop variable is not defined in the `else` of a for loop.
+      const inForElse =
+        node.type === "For" && node.elseBody && node.elseRange && offset >= node.elseRange.start
+      if (!inForElse) for (const v of introducedBy(node)) add(v)
       for (const child of childBodies(node)) {
         if (
           child.length > 0 &&
@@ -212,4 +230,62 @@ export function scopeAt(template: ast.Template, model: TemplateModel, offset: nu
     inMacro: enclosing.some((s) => s.type === "Macro"),
     inBlock: enclosing.some((s) => s.type === "Block"),
   }
+}
+
+/**
+ * The variable each variable expression refers to, as `scopeAt` at the start of the expression
+ * finds it, for all of them in one walk. Calling `scopeAt` for each one walks the template again
+ * every time, which made long templates take quadratic time.
+ */
+export function resolveVariables(
+  template: ast.Template,
+  model: TemplateModel,
+): Map<ast.VariableExpr, VariableInScope> {
+  const resolved = new Map<ast.VariableExpr, VariableInScope>()
+  const visible = new Map<string, VariableInScope>()
+  // What each `add` replaced, so leaving a body can put the outer variables back.
+  const replaced: [string, VariableInScope | undefined][] = []
+  const add = (v: VariableInScope) => {
+    replaced.push([v.name, visible.get(v.name)])
+    visible.set(v.name, v)
+  }
+  const restore = (mark: number) => {
+    while (replaced.length > mark) {
+      const [name, previous] = replaced.pop() as [string, VariableInScope | undefined]
+      if (previous) visible.set(name, previous)
+      else visible.delete(name)
+    }
+  }
+  const resolve = (node: ast.Node) => {
+    for (const expr of nodeExpressions(node))
+      walkExpr(expr, (e) => {
+        if (e.type !== "Variable") return
+        const v = visible.get(e.name)
+        if (v) resolved.set(e, v)
+      })
+  }
+  for (const v of importAliases(model)) add(v)
+
+  function visitBody(body: ast.Node[]) {
+    for (const node of body) {
+      // A set is visible after its tag, not in its own value.
+      if (node.type === "Set") {
+        resolve(node)
+        if (node.name) add({ name: node.name.name, kind: "set", range: node.name.range })
+        continue
+      }
+      const mark = replaced.length
+      for (const v of introducedBy(node)) add(v)
+      resolve(node)
+      const header = replaced.length
+      for (const child of childBodies(node)) {
+        // Sets in one body are not visible in the next, nor the loop variable in a for's `else`.
+        restore(node.type === "For" && child === node.elseBody && node.elseRange ? mark : header)
+        visitBody(child)
+      }
+      restore(mark)
+    }
+  }
+  visitBody(template.body)
+  return resolved
 }

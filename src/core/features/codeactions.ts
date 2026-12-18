@@ -20,35 +20,35 @@ export type CodeAction =
       diagnostic: Diagnostic
     }
 
-const indentOf = (text: string, offset: number): string => {
-  const lineStart =
-    Math.max(text.lastIndexOf("\n", offset - 1), text.lastIndexOf("\r", offset - 1)) + 1
-  const m = /^[ \t]*/.exec(text.slice(lineStart, offset))
-  return m ? m[0] : ""
+/** The spaces and tabs before the offset when only they stand between it and a line start. */
+const indentBefore = (text: string, offset: number): string | undefined => {
+  let i = offset - 1
+  while (i >= 0 && (text[i] === " " || text[i] === "\t")) i--
+  return i < 0 || text[i] === "\n" || text[i] === "\r" ? text.slice(i + 1, offset) : undefined
 }
 
 /** Quick fixes for the given diagnostics (pure; the server converts offsets and executes). */
 export function codeActions(analysis: Analysis, diagnostics: Diagnostic[]): CodeAction[] {
   const actions: CodeAction[] = []
   const { text } = analysis
+  // Built on first use and shared by all the diagnostics, which may be every one in the file.
+  let index: StatementIndex | undefined
+  let eol: string | undefined
   for (const d of diagnostics) {
     switch (d.code) {
       case "E005": {
-        const node = findStatement(
-          analysis,
-          (n) => n.openRange.start === d.start && n.openRange.end === d.end,
-        )
+        index ??= indexStatements(analysis)
+        const node = index.byOpenTag.get(`${d.start}:${d.end}`)
         const spec = node ? tagByName.get(node.tag) : undefined
         if (!node || !spec?.endTag) break
         const at = node.range.end
-        const openAtLineStart = /(^|[\n\r])[ \t]*$/.test(text.slice(0, node.openRange.start))
+        const indent = indentBefore(text, node.openRange.start)
         const endTag = `{% ${spec.endTag} %}`
         // The file's own line break: \r\n, \n or \r, whichever comes first.
-        const eol = /\r\n?|\n/.exec(text)?.[0] ?? "\n"
+        eol ??= /\r\n?|\n/.exec(text)?.[0] ?? "\n"
         const atLineStart = at === 0 || text[at - 1] === "\n" || text[at - 1] === "\r"
-        const newText = openAtLineStart
-          ? `${atLineStart ? "" : eol}${indentOf(text, node.openRange.start)}${endTag}${eol}`
-          : endTag
+        const newText =
+          indent !== undefined ? `${atLineStart ? "" : eol}${indent}${endTag}${eol}` : endTag
         actions.push({
           kind: "edit",
           title: `Insert ${endTag}`,
@@ -58,11 +58,9 @@ export function codeActions(analysis: Analysis, diagnostics: Diagnostic[]): Code
         break
       }
       case "E004": {
-        const node = findStatement(
-          analysis,
-          (n) => n.type === "Block" && !!n.endName && n.endName.range.start === d.start,
-        )
-        if (node?.type === "Block" && node.name && node.endName) {
+        index ??= indexStatements(analysis)
+        const node = index.byEndName.get(d.start)
+        if (node?.name && node.endName) {
           actions.push({
             kind: "edit",
             title: `Rename to 'endblock ${node.name.name}'`,
@@ -113,14 +111,22 @@ export function codeActions(analysis: Analysis, diagnostics: Diagnostic[]): Code
   return actions
 }
 
-function findStatement(
-  analysis: Analysis,
-  predicate: (n: ast.Statement) => boolean,
-): ast.Statement | undefined {
-  let found: ast.Statement | undefined
+interface StatementIndex {
+  /** By the start and end of the open tag, `start:end`. */
+  byOpenTag: Map<string, ast.Statement>
+  /** Blocks by where the name after `endblock` starts. */
+  byEndName: Map<number, ast.BlockStatement>
+}
+
+/** Statements by where their tags are, keeping the first in walk order when two share a place. */
+function indexStatements(analysis: Analysis): StatementIndex {
+  const index: StatementIndex = { byOpenTag: new Map(), byEndName: new Map() }
   walk(analysis.ast.body, (node) => {
-    if (found || node.type === "Text" || node.type === "Comment" || node.type === "Print") return
-    if (predicate(node)) found = node
+    if (node.type === "Text" || node.type === "Comment" || node.type === "Print") return
+    const key = `${node.openRange.start}:${node.openRange.end}`
+    if (!index.byOpenTag.has(key)) index.byOpenTag.set(key, node)
+    if (node.type === "Block" && node.endName && !index.byEndName.has(node.endName.range.start))
+      index.byEndName.set(node.endName.range.start, node)
   })
-  return found
+  return index
 }

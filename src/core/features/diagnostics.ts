@@ -26,6 +26,13 @@ export interface DiagnosticOptions {
   templateExists?: (name: string) => boolean | undefined
 }
 
+interface Inside {
+  inFor: boolean
+  inBlock: boolean
+  /** The innermost enclosing macro, linked to the macros around it. */
+  macro?: { params: ast.MacroParam[]; outer?: Inside["macro"] }
+}
+
 const severity = (level: Level): DiagnosticSeverity => (level === "off" ? "hint" : level)
 
 /** Syntax diagnostics plus semantic checks against the spec. */
@@ -44,14 +51,21 @@ export function diagnostics(
   for (const imp of analysis.model.imports)
     for (const n of imp.names ?? []) localMacros.add((n.alias ?? n.name).name)
 
+  // What the nodes at each depth are inside, extended by each statement for its children, so
+  // deep nesting does not look through every parent again at every node.
+  const insideAt: Inside[] = [{ inFor: false, inBlock: false }]
   walk(analysis.ast.body, (node, parents) => {
-    const inFor = parents.some((p) => p.type === "For")
-    const inBlock = parents.some((p) => p.type === "Block")
-    const macroParams = new Set(
-      parents
-        .filter((p): p is ast.MacroStatement => p.type === "Macro")
-        .flatMap((m) => m.params.map((p) => p.name.name)),
-    )
+    const { inFor, inBlock, macro } = insideAt[parents.length]
+    insideAt[parents.length + 1] = {
+      inFor: inFor || node.type === "For",
+      inBlock: inBlock || node.type === "Block",
+      macro: node.type === "Macro" ? { params: node.params, outer: macro } : macro,
+    }
+    const isMacroParam = (name: string) => {
+      for (let m = macro; m; m = m.outer)
+        if (m.params.some((p) => p.name.name === name)) return true
+      return false
+    }
     if (node.type === "FilterBlock") {
       for (const f of node.filters) {
         if (!spec.filters.has(f.name.name))
@@ -68,7 +82,7 @@ export function diagnostics(
           const name = e.callee.name
           if (name === "parent" && !inBlock)
             push("W007", "parent() is only valid inside a block", e.callee.range, "warning")
-          else if (!spec.functions.has(name) && !localMacros.has(name) && !macroParams.has(name)) {
+          else if (!spec.functions.has(name) && !localMacros.has(name) && !isMacroParam(name)) {
             push("W003", `Unknown function '${name}'`, e.callee.range, settings.unknownFunction)
           }
         }
