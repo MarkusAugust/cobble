@@ -455,5 +455,9 @@ describe("Kotlin locals declared before they are set", () => {
       expect(typed(sources[1])).toEqual(["u:User"])
       // Declared nullable: the line's end, not the next line, ends the type.
       expect(typed(sources[1].replace("val u: User", "val u: User?"))).toEqual(["u:User"])
+      // An initializer may start on the next line with its `=`; the type comes from it.
+      const later = `${sources[1].replace("val u: User\n    u = User()", "val u\n      = User()")}\nclass User`
+      expect(later).toContain("val u\n      = User()")
+      expect(typed(later)).toEqual(["u:User"])
     })
 })
