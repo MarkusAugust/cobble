@@ -55,6 +55,13 @@ class Parser {
   private depth = 0
   readonly diagnostics: Diagnostic[]
   private readonly customTags: Set<string>
+  /** Indexes of the `{%` tokens whose tags end with their `%}`. */
+  private readonly closedTags = new Set<number>()
+  /**
+   * Indexes of the `{%` tokens of end tags without their `%}` that still close their block,
+   * because no later end tag with its `%}` would: `{% endif` typed at the end of an if.
+   */
+  private readonly lastingEnds = new Set<number>()
 
   constructor(
     private readonly text: string,
@@ -64,6 +71,50 @@ class Parser {
   ) {
     this.diagnostics = [...lexDiagnostics]
     this.customTags = new Set(options.customTags ?? [])
+    this.findClosedTags()
+  }
+
+  /** Fills `closedTags` and `lastingEnds` in two passes over the tokens. */
+  private findClosedTags() {
+    const tags: { index: number; name: string; closed: boolean }[] = []
+    let open = -1
+    for (let i = 0; i < this.tokens.length; i++) {
+      const t = this.tokens[i]
+      if (t.kind === "executeOpen") open = i
+      else if (
+        open !== -1 &&
+        (t.kind === "executeClose" || t.kind === "printClose" || t.kind === "eof")
+      ) {
+        const name = this.tokens[open + 1]
+        const closed = t.kind === "executeClose" && t.value !== ""
+        if (closed) this.closedTags.add(open)
+        tags.push({ index: open, name: name.kind === "name" ? name.value : "", closed })
+        open = -1
+      }
+    }
+    // Per end tag, the balance of block tags and their end tags with `%}` so far. An end tag
+    // without `%}` lasts when the balance after it never drops below its own.
+    const endOf = (name: string) =>
+      name.startsWith("end") && closesTag.has(name) ? name : tagByName.get(name)?.endTag
+    const balance = new Map<string, number>()
+    const before: number[] = []
+    for (const [k, tag] of tags.entries()) {
+      const end = endOf(tag.name)
+      if (end === undefined) continue
+      const b = balance.get(end) ?? 0
+      before[k] = b
+      if (tag.closed) balance.set(end, tag.name === end ? b - 1 : b + 1)
+    }
+    const lowest = new Map<string, number>()
+    for (let k = tags.length - 1; k >= 0; k--) {
+      const tag = tags[k]
+      const end = endOf(tag.name)
+      if (end === undefined) continue
+      const after = tag.closed ? before[k] + (tag.name === end ? -1 : 1) : before[k]
+      if (!tag.closed && tag.name === end && (lowest.get(end) ?? Infinity) >= before[k])
+        this.lastingEnds.add(tag.index)
+      lowest.set(end, Math.min(lowest.get(end) ?? Infinity, after))
+    }
   }
 
   // ----- token helpers -----
@@ -160,8 +211,9 @@ class Parser {
           const nameToken = this.peek()
           const name = nameToken.kind === "name" ? nameToken.value : ""
           // A tag still being typed, without its `%}`, neither opens nor closes a block, nor
-          // declares anything, so the tags after it keep their structure and meaning.
-          if (!this.tagIsClosed()) {
+          // declares anything, so the tags after it keep their structure and meaning. An end
+          // tag is the exception when it is the only one that could close its block.
+          if (!this.closedTags.has(this.i) && !this.lastingEnds.has(this.i)) {
             nodes.push(this.parseUnclosedStatement())
             break
           }
@@ -234,14 +286,6 @@ class Parser {
     // The lexer has already reported an unexpected character.
     if (e.token.kind !== "unknown") this.error(e.code, e.message, r)
     return expr ?? { type: "Error", range: r }
-  }
-
-  /** True when the tag starting at the current token ends with its close delimiter. */
-  private tagIsClosed(): boolean {
-    let i = this.i + 1
-    while (!this.isCloseOrEof(this.tokens[i])) i++
-    const close = this.tokens[i]
-    return close.kind === "executeClose" && close.value !== ""
   }
 
   /** Consumes tokens up to and including the closing delimiter; returns the end offset. */

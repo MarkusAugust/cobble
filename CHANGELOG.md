@@ -15,15 +15,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A tag, string or interpolation left open while typing no longer swallows the rest of the file.
   A tag whose `}}` or `%}` is missing, like `{{ user.` or `{% if a`, ends before the next `{{`,
   `{%` or `{#`, or at the end of its own line when the next one is on a later line. It neither
-  opens nor closes a block, nor declares a variable or an import, and the HTML around it keeps
-  its outline. A string whose closing quote is missing ends at its tag's `}}` or `%}`, or where
-  its tag ends, when it never closes or when the text after its closing quote doesn't read as
-  the rest of an expression, as with the HTML in `<p>{{ "abc }}</p><a href="/x">`. So does an
-  interpolation, as in `{{ "Hei #{`. The tags after it keep their highlighting, completion,
-  symbols, folding and diagnostics. Valid templates parse as before, also strings that contain
-  `}}`, `{{` or `{%` while the rest of their tag is half typed, as in `{{ "}}" | }}`. The one
-  exception is a map whose first key is a map written without a space, like `{{"a": 1}: 2}`,
-  which now needs one: `{ {"a": 1}: 2}`.
+  opens a block nor declares a variable or an import, and the HTML around it keeps its outline.
+  An end tag like `{% endif` closes its block only when no later end tag would. A string whose
+  closing quote is missing ends at its tag's `}}` or `%}`, or where its tag ends, when it never
+  closes or when the text after its closing quote doesn't read as the rest of an expression, as
+  with the HTML in `<p>{{ "abc }}</p><a href="/x">`. So does an interpolation, as in
+  `{{ "Hei #{`. The tags after it keep their highlighting, completion, symbols, folding and
+  diagnostics. Valid templates parse as before. The one exception is a map whose first key is a
+  map written without a space, like `{{"a": 1}: 2}`, which now needs one: `{ {"a": 1}: 2}`. A
+  valid string that contains `}}`, `{{` or `{%` also stays whole while the rest of its tag is
+  half typed, as in `{{ "}}" | }}` or `{{ "{{" ~ name` on a line of its own, but not when its
+  tag's `}}` or `%}` is missing too and the string holds that delimiter before any `{{` or `{%`.
 - An `{% if %}` without its `{% endif %}` no longer folds its branches to the end of the file.
 - Very deep nesting, such as thousands of `(` or `{% if %}` tags, no longer overflows the stack
   in the language server and leaves the file without any features.

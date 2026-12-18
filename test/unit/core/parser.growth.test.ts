@@ -41,6 +41,9 @@ const SHAPES: Record<string, (n: number) => string> = {
   "half-typed interpolations before tags": (n) =>
     '<p>{{ "Hei #{\n<a href="#x" class="y">{% if a %}{{ b }}{% endif %}\n'.repeat(n),
   "interpolations and comments on one line": (n) => '{{ "a #{#{ "#{# '.repeat(n),
+  // Each enclosing block of an end tag that closes a block further out reads that tag.
+  "a long end tag closing a block several levels up": (n) =>
+    `{% if a %}${"{% for x in y %}".repeat(Math.ceil(n / 100))}{% endif ${"x ".repeat(n)}%}`,
 }
 
 function fastest(text: string): number {

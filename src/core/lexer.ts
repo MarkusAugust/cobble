@@ -124,6 +124,13 @@ class Lexer {
    * delimiters it does, and so do the interpolations, so none of them reads past the tag.
    */
   private cutting = false
+  /**
+   * Whether the first delimiter in the last string scanned was the open delimiter of a tag, as
+   * in `"{{ x }}"`, rather than its own tag's close, as after the stray quote in
+   * `{{ "abc }}</p><a href="/x">`. The rest of a tag after the first kind of string may end
+   * before another tag, since the tag lacks its close delimiter anyway.
+   */
+  private openFirst = false
   /** Where the content of the tag being lexed starts, and how many diagnostics came before. */
   private tagStart = 0
   private tagDiagnostics = 0
@@ -401,7 +408,7 @@ class Lexer {
     const scanned = this.scanString(quote, false)
     if (!scanned.sawBoundary) return scanned.token
     if (!scanned.token.unterminated) {
-      if (this.continuesExpression()) return scanned.token
+      if (this.continuesExpression(start)) return scanned.token
       for (const q of scanned.escapedQuotes) this.cutAfterClose[quote].set(q, this.blockClose)
     }
     this.wasted += this.pos - start
@@ -617,8 +624,14 @@ class Lexer {
     if (this.stringDepth > 0) return false
     const close = this.blockClose
     for (let i = from; i < this.pos; i++) {
-      if (this.text[i] === close[0] && this.text[i + 1] === close[1]) return true
-      if (this.atOpen(i)) return true
+      if (this.text[i] === close[0] && this.text[i + 1] === close[1]) {
+        this.openFirst = false
+        return true
+      }
+      if (this.atOpen(i)) {
+        this.openFirst = true
+        return true
+      }
     }
     return false
   }
@@ -638,11 +651,11 @@ class Lexer {
    * rules. A rest that doesn't read as an expression counts against the budget. One
    * that does is read once more, by the lexer, and then never again (see `acceptedUntil`).
    */
-  private continuesExpression(): boolean {
+  private continuesExpression(stringStart: number): boolean {
     const from = this.pos
     const diagnostics = this.diagnostics.length
     this.stringDepth++
-    const continues = this.readsAsExpressionTail()
+    const continues = this.readsAsExpressionTail(stringStart)
     this.stringDepth--
     if (continues) this.acceptedUntil = this.pos
     else this.wasted += this.pos - from
@@ -657,7 +670,15 @@ class Lexer {
    * may end anywhere, also inside a bracket opened here, as while typing `f(a, }}`, but another
    * tag may not start before it.
    */
-  private readsAsExpressionTail(): boolean {
+  private readsAsExpressionTail(stringStart: number): boolean {
+    // A tag without its close delimiter may end before another tag, on a later line than this
+    // string, when the string is on one line and holds the open delimiter of a tag before any
+    // close delimiter of its own tag: `{{ "{{" ~ name` being typed above `<p>{{ x }}</p>`. A
+    // stray quote in HTML reads on to a quote further on, usually on the same line.
+    const lineBreak = /[\r\n]/
+    // Not in a custom tag, which takes any tokens: HTML after a `{%` typed before it reads as one.
+    const mayEndBeforeTag =
+      !this.customTag && this.openFirst && !lineBreak.test(this.text.slice(stringStart, this.pos))
     const close = this.blockClose === "}}" ? "printClose" : "executeClose"
     const brackets: string[] = []
     /** An operator after an operand, an operand after an operator, a name after `.`, `|` or `is`. */
@@ -665,12 +686,16 @@ class Lexer {
     let previous: Token | undefined
     /** The last token was a name, which `(` may call or `=` may name an argument after. */
     let afterName = false
+    /** A line break between two tokens of the rest, not one inside a string in it. */
+    let onLaterLine = false
     for (;;) {
+      const tokenEnd = this.pos
       this.skipWhitespace()
+      if (lineBreak.test(this.text.slice(tokenEnd, this.pos))) onLaterLine = true
       if (this.pos >= this.text.length) return false
       const ch = this.text[this.pos]
       if ((ch === '"' || ch === "'") && this.reachesEnd[ch].has(this.pos)) return false
-      if (this.atOpen()) return false
+      if (this.atOpen()) return mayEndBeforeTag && onLaterLine
       const inMap = close === "printClose" && brackets.at(-1) === "{"
       const token = this.readToken(inMap ? null : close)
       const before = previous

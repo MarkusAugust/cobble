@@ -356,6 +356,12 @@ describe("symbols and folding", () => {
       "{# c\n d #}",
     ])
   })
+  test("an if whose end tag lacks its `%}` still folds", () => {
+    const text = "{% if a %}\nx\n{% endif"
+    expect(
+      foldingRanges(cursor(`${text}§`).analysis).map((r) => text.slice(r.start, r.end)),
+    ).toEqual([text, "{% if a %}\nx\n"])
+  })
   test("an if without its end tag doesn't fold, nor do its branches", () => {
     const text = "{% if a %}\nx\n{% else %}\ny\n<p>\n</p>\n"
     expect(foldingRanges(cursor(`${text}§`).analysis)).toEqual([])
