@@ -105,6 +105,16 @@ const SHAPES: Record<string, (n: number) => string> = {
     kotlin(
       `    model.addAllAttributes(linkedMapOf(${numbered(n, (i) => `Pair("k${i}", ${i}), `)}"z" to 0))\n`,
     ),
+  "buildMaps nested deep": (n) =>
+    kotlin(`    model.addAllAttributes(${'buildMap { put("a", '.repeat(n)}1${") }".repeat(n)})\n`),
+  "apply blocks nested deep": (n) =>
+    kotlin(
+      `    model.addAllAttributes(${'mutableMapOf<String, Any>().apply { put("a", '.repeat(n)}1${") }".repeat(n)})\n`,
+    ),
+  "double-brace maps nested deep": (n) =>
+    java(
+      `    model.addAllAttributes(${'new HashMap<String, Object>() {{ put("a", '.repeat(n)}1${"); }}".repeat(n)});\n`,
+    ),
   "many Kotlin pairs after comments": (n) =>
     kotlin(
       `    model.addAllAttributes(mapOf(${numbered(n, (i) => `/* c */ "a${i}" to ${i}, `)}"z" to 0))\n`,

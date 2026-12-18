@@ -147,14 +147,18 @@ const REACTIVE = new Set([
   "Multi",
 ])
 
+/** A type argument that names no class: Java's `?` or Kotlin's `*`. */
+const unknown = (type: JavaType) => type.raw === "?" || type.raw === "*"
+
 /** A class's short name as a bean property, as `Introspector.decapitalize` gives it: `URL` stays. */
 const decapitalize = (s: string) => (/^\p{Lu}\p{Lu}/u.test(s) ? s : lowerFirst(s))
 
 /**
  * The name Spring gives an unnamed `@ModelAttribute` method's value or parameter, as its
  * `Conventions` does: a collection or array is named after its element with `List` added, a
- * reactive type after its value with the wrapper's name added, and anything else after its class.
- * Undefined when the element type isn't written, which Spring only learns from the value.
+ * reactive type after its value's class with the wrapper's name added, and anything else after
+ * its class. Undefined when a collection's element type isn't written, which Spring only learns
+ * from the value.
  */
 function conventionName(type: JavaType): string | undefined {
   if (type.name === "Array") {
@@ -164,13 +168,13 @@ function conventionName(type: JavaType): string | undefined {
   if (PRIMITIVE_ARRAYS[type.name]) return `${PRIMITIVE_ARRAYS[type.name]}List`
   if (NAMED_BY_ELEMENT.has(type.name)) {
     const element = type.args[0]
-    return element && element.raw !== "?" ? `${decapitalize(element.name)}List` : undefined
+    return element && !unknown(element) ? `${decapitalize(element.name)}List` : undefined
   }
   if (REACTIVE.has(type.name)) {
+    // Spring takes the value's raw class, without looking into it, and Object when it isn't
+    // written: `Mono<List<Account>>` is `listMono`, `Flux<?>` is `objectFlux`.
     const value = type.args[0]
-    if (!value || value.raw === "?") return undefined
-    const name = conventionName(value)
-    return name === undefined ? undefined : `${name}${type.name}`
+    return `${decapitalize(!value || unknown(value) ? "Object" : value.name)}${type.name}`
   }
   return decapitalize(type.name)
 }
@@ -578,7 +582,7 @@ export class JavaModel {
       const open = arg.start + build[0].length - 1
       const close = matchBrace(masked, open)
       if (close === -1 || close >= arg.end) return []
-      entries = this.blockEntries(method, open, close, "this", depth + 1)
+      entries = this.blockEntries(method, open, close, "this", depth + 1, false)
       next = close + 1
     } else if (factory || copy || modelMap || masked[arg.start] === "(") {
       const head = factory ?? copy ?? modelMap
@@ -586,8 +590,10 @@ export class JavaModel {
       if (masked[open] !== "(") return []
       const close = closingParen(masked, open)
       if (close === -1 || close >= arg.end) return []
-      if (factory) entries = this.factoryEntries(method, factory[1], open, close)
-      else if (copy || modelMap) {
+      if (factory) {
+        const kind = factory[1] ?? (PAIR_FACTORY.test(factory[0]) ? "pairs" : undefined)
+        entries = this.factoryEntries(method, kind, open, close)
+      } else if (copy || modelMap) {
         constructed = /^new\b/.test(head?.[0] ?? "")
         const args = splitArgs(masked, open + 1, close)
         if (copy)
@@ -626,9 +632,8 @@ export class JavaModel {
         const open = next + (body ?? block)![0].length - 1
         const close = matchBrace(masked, open)
         if (close === -1 || close >= arg.end) return []
-        add(
-          this.blockEntries(method, open, close, block?.[1] === "also" ? "it" : "this", depth + 1),
-        )
+        const receiver = block?.[1] === "also" ? "it" : "this"
+        add(this.blockEntries(method, open, close, receiver, depth + 1, !!body))
         next = close + 1
         continue
       }
@@ -662,9 +667,11 @@ export class JavaModel {
   }
 
   /**
-   * Entries put into a map inside the block between the braces at `open` and `close`: a
-   * `buildMap { … }`, an `apply { … }` or a Java anonymous subclass's `{{ … }}`, whose receiver
-   * is `this`, or an `also { … }`, whose receiver is `it`.
+   * Entries put into a map by the statements of the block between the braces at `open` and
+   * `close`: a `buildMap { … }` or an `apply { … }`, whose receiver is `this`, an `also { … }`,
+   * whose receiver is `it`, or a Java anonymous subclass's body, whose `{ … }` initializers are
+   * read the same way (`initializers`). Nested blocks and brackets are skipped whole, since what
+   * is put there goes into another map or none, so each part of the block is read once.
    */
   private blockEntries(
     method: JavaMethod,
@@ -672,35 +679,62 @@ export class JavaModel {
     close: number,
     receiver: "this" | "it",
     depth: number,
+    initializers: boolean,
   ): MapEntry[] {
     if (depth > 3) return []
     const { masked } = this.body(method)
     const out = new Entries()
-    const re = receiver === "this" ? BLOCK_THIS : BLOCK_IT
-    re.lastIndex = open + 1
-    for (let m = re.exec(masked); m && m.index < close; m = re.exec(masked)) {
+    const statement = receiver === "this" ? BLOCK_THIS : BLOCK_IT
+    let i = open + 1
+    while (i < close) {
+      const ch = masked[i]
+      if (ch === "{" || ch === "(" || ch === "[") {
+        const end = ch === "{" ? matchBrace(masked, i) : closingBracket(masked, i)
+        if (end === -1 || end > close) break
+        if (ch === "{" && initializers)
+          out.add(this.blockEntries(method, i, end, receiver, depth, false))
+        i = end + 1
+        continue
+      }
+      if (
+        !NAME_PART.test(ch) ||
+        (i > 0 && (NAME_PART.test(masked[i - 1]) || masked[i - 1] === "."))
+      ) {
+        i++
+        continue
+      }
+      statement.lastIndex = i
+      const m = statement.exec(masked)
+      if (!m) {
+        NAME_AT.lastIndex = i
+        i += NAME_AT.exec(masked)?.[0].length || 1
+        continue
+      }
       if (m[2] !== undefined) {
         // `this["key"] = value`, `it["key"] = value`
-        const q = m.index + m[0].indexOf('"') + 1
-        const from = m.index + m[0].length
+        const q = i + m[0].indexOf('"') + 1
+        const from = i + m[0].length
+        const end = Math.min(statementEnd(masked, from), close)
         out.add(
           this.keyValueEntries(
             method,
             { start: q - 1, end: q + m[2].length + 1 },
-            { start: from, end: Math.min(statementEnd(masked, from), close) },
+            { start: from, end },
           ),
         )
+        i = Math.max(end, from)
         continue
       }
-      const argsStart = m.index + m[0].length
+      const argsStart = i + m[0].length
       const argsEnd = closingParen(masked, argsStart - 1)
-      if (argsEnd === -1 || argsEnd > close) continue
+      if (argsEnd === -1 || argsEnd > close) break
       const args = splitArgs(masked, argsStart, argsEnd)
       if (m[1] === "put") {
         if (args.length === 2) out.add(this.keyValueEntries(method, args[0], args[1]))
       } else if (args.length === 1) {
         out.add(this.mapEntries(method, args[0].start, args[0].end, depth + 1))
       }
+      i = argsEnd + 1
     }
     return out.list
   }
@@ -777,10 +811,13 @@ export class JavaModel {
       }
       return out
     }
-    // Kotlin's `"k" to v` pairs; Java has no `to`, so there a name or string `to` is plain.
-    const pairs = this.kotlinMethods.has(method) ? parts.map((p) => this.pairEntry(method, p)) : []
-    if (pairs.some((p) => p)) {
-      for (const pair of pairs) if (pair) out.push(pair)
+    // Kotlin's map builders take pairs, `"k" to v` or `Pair("k", v)`; Java's take keys and
+    // values, so there a `to` or a Pair is only a value.
+    if (kind === "pairs") {
+      for (const p of parts) {
+        const pair = this.pairEntry(method, p)
+        if (pair) out.push(pair)
+      }
       return out
     }
     for (let i = 0; i + 1 < parts.length; i += 2) push(parts[i], parts[i + 1])
@@ -1322,12 +1359,15 @@ const MODEL_MAP = /(?:new\s+)?(?:org\.springframework\.ui\.)?ModelMap\s*\(/y
 const BUILD_MAP = new RegExp(String.raw`buildMap\s*(?:${TYPE_ARGS}\s*)?(?:\([^()]*\)\s*)?\{`, "y")
 /** `Pair(`, as in `Pair("k", v)`. */
 const PAIR_CALL = /(?:kotlin\s*\.\s*)?Pair\s*\(/y
-/** In a block whose receiver is the map: `put(`, `putAll(`, `this.put(`, or `this["key"] = `. */
-const BLOCK_THIS =
-  /(?<![\p{L}\p{N}\p{M}_$.])(?:this\s*\.\s*)?(put|putAll)\s*\(|(?<![\p{L}\p{N}\p{M}_$.])this\s*\[\s*"(_*)"\s*\]\s*=\s*/gu
-/** In an `also` block: `it.put(`, `it.putAll(`, or `it["key"] = `. */
-const BLOCK_IT =
-  /(?<![\p{L}\p{N}\p{M}_$.])it\s*\.\s*(put|putAll)\s*\(|(?<![\p{L}\p{N}\p{M}_$.])it\s*\[\s*"(_*)"\s*\]\s*=\s*/gu
+/**
+ * At the start of a statement in a block whose receiver is the map: `put(`, `putAll(`,
+ * `this.put(`, or `this["key"] = `.
+ */
+const BLOCK_THIS = /(?:this\s*\.\s*)?(put|putAll)\s*\(|this\s*\[\s*"(_*)"\s*\]\s*=\s*/y
+/** The same in an `also` block: `it.put(`, `it.putAll(`, or `it["key"] = `. */
+const BLOCK_IT = /it\s*\.\s*(put|putAll)\s*\(|it\s*\[\s*"(_*)"\s*\]\s*=\s*/y
+/** Kotlin's map builders, which take pairs. */
+const PAIR_FACTORY = /^(?:mapOf|mutableMapOf|hashMapOf|linkedMapOf|sortedMapOf)\b/
 /** A name at a position. */
 const NAME_AT = /[\p{L}_$][\p{L}\p{N}\p{M}_$]*/uy
 /** `Map.entry(` or a statically imported `entry(`. */
@@ -1473,6 +1513,17 @@ function statementEnd(masked: string, from: number): number {
 function fileStem(filePath: string): string {
   const base = filePath.split(/[\\/]/).pop() ?? filePath
   return base.replace(/\.(java|kt)$/, "")
+}
+
+/** Index of the `]` matching the `[` (or `)` matching the `(`) at `open`, or -1. */
+function closingBracket(masked: string, open: number): number {
+  if (masked[open] === "(") return closingParen(masked, open)
+  let depth = 0
+  for (let i = open; i < masked.length; i++) {
+    if (masked[i] === "[") depth++
+    else if (masked[i] === "]" && --depth === 0) return i
+  }
+  return -1
 }
 
 function closingParen(masked: string, open: number): number {
