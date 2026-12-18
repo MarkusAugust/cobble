@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import { analyze, lex } from "../../../src/core"
+import { growth, MAX_RATIO } from "../growth"
 
 /**
  * Parse time must grow roughly linearly with the input. The test compares the time for 10 times
  * as much input with the time for the base size, instead of checking a fixed number of
  * milliseconds, so a slow CI machine does not make it fail. Linear growth gives a ratio near 10;
- * quadratic growth gives about 100.
+ * quadratic growth gives about 100. `growth` measures it.
  */
-const MAX_RATIO = 30
 
 /** Each shape repeats one piece of template `n` times. */
 const SHAPES: Record<string, (n: number) => string> = {
@@ -69,12 +69,17 @@ function baseSize(build: (n: number) => string, run: (text: string) => unknown =
 
 describe("parse time growth", () => {
   for (const [shape, build] of Object.entries(SHAPES)) {
-    test(`${shape}: 10 times the input takes at most ${MAX_RATIO} times as long`, () => {
+    test(`${shape}: 10 times the input takes at most ${MAX_RATIO} times as long`, async () => {
       const n = baseSize(build)
-      const base = fastest(build(n))
-      const large = fastest(build(n * 10))
-      expect(large / base).toBeLessThan(MAX_RATIO)
-    })
+      const small = build(n)
+      const large = build(n * 10)
+      const { ratio, summary } = await growth(
+        shape,
+        () => analyze(small),
+        () => analyze(large),
+      )
+      expect(ratio < MAX_RATIO ? "linear" : summary).toBe("linear")
+    }, 30_000)
   }
 })
 
@@ -90,12 +95,17 @@ const LEXER_SHAPES: Record<string, (n: number) => string> = {
 
 describe("lexing time growth", () => {
   for (const [shape, build] of Object.entries(LEXER_SHAPES)) {
-    test(`${shape}: 10 times the input takes at most ${MAX_RATIO} times as long`, () => {
+    test(`${shape}: 10 times the input takes at most ${MAX_RATIO} times as long`, async () => {
       const n = baseSize(build, lex)
-      const base = fastest(build(n), lex)
-      const large = fastest(build(n * 10), lex)
-      expect(large / base).toBeLessThan(MAX_RATIO)
-    })
+      const small = build(n)
+      const large = build(n * 10)
+      const { ratio, summary } = await growth(
+        shape,
+        () => lex(small),
+        () => lex(large),
+      )
+      expect(ratio < MAX_RATIO ? "linear" : summary).toBe("linear")
+    }, 30_000)
   }
 })
 

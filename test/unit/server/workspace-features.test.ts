@@ -10,18 +10,22 @@ import { growth, MAX_RATIO } from "../growth"
 function workspace(files: Record<string, string>) {
   const analyses = new Map<string, Analysis>()
   for (const [name, text] of Object.entries(files)) analyses.set(`/w/${name}`, analyze(text))
+  // How often the features ask for a template, which on a real disk each costs a file read or
+  // more, so that the growth tests can count them.
+  const calls = { resolve: 0, analysisOf: 0 }
   // A name without a suffix finds the `.peb` file, as the template settings would.
-  const resolve = async (name: string) =>
-    [`/w/${name}`, `/w/${name}.peb`].find((p) => analyses.has(p)) ?? null
+  const resolve = async (name: string) => {
+    calls.resolve++
+    return [`/w/${name}`, `/w/${name}.peb`].find((p) => analyses.has(p)) ?? null
+  }
+  const analysisOf = async (p: string) => {
+    calls.analysisOf++
+    return analyses.get(p) ?? null
+  }
   const index = {
-    graph: () =>
-      new TemplateGraph(
-        resolve,
-        async (p) => analyses.get(p) ?? null,
-        async () => [...analyses.keys()],
-      ),
+    graph: () => new TemplateGraph(resolve, analysisOf, async () => [...analyses.keys()]),
     resolver: () => resolve,
-    analysisOf: async (p: string) => analyses.get(p) ?? null,
+    analysisOf,
     displayName: (p: string) => p.slice("/w/".length),
   }
   const features = new WorkspaceFeatures(index as unknown as TemplateIndex)
@@ -32,7 +36,7 @@ function workspace(files: Record<string, string>) {
     return { doc, analysis, filePath: `/w/${name}` }
   }
   return {
-    analyses,
+    calls,
     codeLenses: (name: string) => {
       const { doc, analysis, filePath } = open(name)
       return features.codeLenses(doc, filePath, analysis, settings, [])
@@ -143,41 +147,146 @@ describe("workspace features", () => {
   })
 })
 
+const HIERARCHY = {
+  "base.peb": "{% block b %}{% endblock %}{% block c %}{% endblock %}",
+  "a.peb": '{% extends "base" %}{% block b %}a{% endblock %}',
+  "b.peb": '{% extends "a.peb" %}{% block b %}b{% endblock %}{% block c %}{% endblock %}',
+  "c.peb": '{% extends "base.peb" %}{% block c %}c{% endblock %}',
+  "d.peb": '{% extends "e" %}{% block b %}{% endblock %}',
+  "e.peb": '{% extends "d" %}{% block b %}{% endblock %}',
+  "f.peb": '{% extends "b" %}{% block b %}{% endblock %}',
+  "h.peb": '{% extends "h" %}{% block b %}{% endblock %}',
+}
+
+describe("templates that extend each other", () => {
+  // Pinned from the implementation that listed every template again for each template it found.
+  test("code lenses count and list the templates below, through several levels", async () => {
+    const ws = workspace(HIERARCHY)
+    expect((await ws.codeLenses("base.peb")).map(describeLens)).toEqual([
+      "0:0 4 templates extend this template [a.peb:0:0-0, c.peb:0:0-0, b.peb:0:0-0, f.peb:0:0-0]",
+      "0:0 overridden in 3 templates [a.peb:0:29-30, b.peb:0:30-31, f.peb:0:26-27]",
+      "0:27 overridden in 2 templates [c.peb:0:33-34, b.peb:0:58-59]",
+    ])
+    expect((await ws.codeLenses("a.peb")).map(describeLens)).toEqual([
+      "0:0 2 templates extend this template [b.peb:0:0-0, f.peb:0:0-0]",
+      "0:0 extends base.peb",
+      "0:20 overrides block in base.peb",
+      "0:20 overridden in 2 templates [b.peb:0:30-31, f.peb:0:26-27]",
+    ])
+    expect((await ws.codeLenses("d.peb")).map(describeLens)).toEqual([
+      "0:0 1 template extends this template [e.peb:0:0-0]",
+      "0:0 extends e.peb",
+      "0:17 overrides block in e.peb",
+      "0:17 overridden in 1 template [e.peb:0:26-27]",
+    ])
+  })
+
+  test("references to a block reach every template below", async () => {
+    const ws = workspace(HIERARCHY)
+    expect((await ws.references("base.peb", "b %}")).map(where)).toEqual([
+      "base.peb:0:9-10",
+      "a.peb:0:29-30",
+      "b.peb:0:30-31",
+      "f.peb:0:26-27",
+    ])
+    expect((await ws.references("e.peb", "b %}")).map(where)).toEqual([
+      "e.peb:0:26-27",
+      "d.peb:0:26-27",
+    ])
+  })
+})
+
+/** A file of `n` pieces, each made by `piece` from its index. */
+const many = (n: number, piece: (i: number) => string) =>
+  Array.from({ length: n }, (_, i) => piece(i)).join("")
+
+/** Templates that each extend `base.peb` and override its block. */
+const children = (n: number) =>
+  Object.fromEntries(
+    Array.from({ length: n }, (_, i) => [
+      `child${i}.peb`,
+      '{% extends "base" %}{% block b %}x{% endblock %}',
+    ]),
+  )
+
 describe("workspace feature time growth", () => {
-  const cases: [string, (n: number) => () => Promise<unknown>, number][] = [
+  /** Each case makes a workspace of `n` pieces and the request to time on it. */
+  const cases: [
+    string,
+    (n: number) => ReturnType<typeof workspace>,
+    (ws: ReturnType<typeof workspace>) => Promise<unknown>,
+  ][] = [
     [
       "code lenses for many macros",
-      (n) => {
-        const ws = workspace({
-          "main.peb": Array.from(
-            { length: n },
-            (_, i) => `{% macro m${i}(a) %}{{ a }}{% endmacro %}{{ m${i}(1) }}\n`,
-          ).join(""),
-        })
-        return () => ws.codeLenses("main.peb")
-      },
-      100,
+      (n) =>
+        workspace({
+          "main.peb": many(n, (i) => `{% macro m${i}(a) %}{{ a }}{% endmacro %}{{ m${i}(1) }}\n`),
+        }),
+      (ws) => ws.codeLenses("main.peb"),
     ],
     [
       "references to a macro from a file that imports its template many times",
-      (n) => {
-        const ws = workspace({
+      (n) =>
+        workspace({
           "lib.peb": "{% macro m() %}{% endmacro %}",
           "main.peb": '{% from "lib.peb" import m %}{{ m() }}',
-          "importer.peb": Array.from(
-            { length: n },
-            (_, i) => `{% import "lib.peb" as t${i} %}{% from "lib" import m %}{{ t${i}.m() }}\n`,
-          ).join(""),
-        })
-        return () => ws.references("main.peb", "m %}")
-      },
-      100,
+          "importer.peb": many(
+            n,
+            (i) => `{% import "lib.peb" as t${i} %}{% from "lib" import m %}{{ t${i}.m() }}\n`,
+          ),
+        }),
+      (ws) => ws.references("main.peb", "m %}"),
+    ],
+    [
+      "code lenses for a library of many macros that many templates import",
+      (n) =>
+        workspace({
+          "lib.peb": many(n, (i) => `{% macro m${i}() %}{% endmacro %}\n`),
+          ...Object.fromEntries(
+            Array.from({ length: n }, (_, i) => [
+              `user${i}.peb`,
+              `{% import "lib" as l %}{{ l.m${i}() }}`,
+            ]),
+          ),
+        }),
+      (ws) => ws.codeLenses("lib.peb"),
+    ],
+    [
+      "code lenses for a template that many templates extend",
+      (n) => workspace({ "base.peb": "{% block b %}{% endblock %}", ...children(n) }),
+      (ws) => ws.codeLenses("base.peb"),
+    ],
+    [
+      "references to a block that many templates override",
+      (n) => workspace({ "base.peb": "{% block b %}{% endblock %}", ...children(n) }),
+      (ws) => ws.references("base.peb", "b %}"),
     ],
   ]
-  for (const [name, build, n] of cases) {
+  for (const [name, build, request] of cases) {
     test(`${name}: 10 times the input takes at most ${MAX_RATIO} times as long`, async () => {
-      const { ratio, summary } = await growth(name, build(n), build(n * 10))
+      const small = build(100)
+      const large = build(1000)
+      const { ratio, summary } = await growth(
+        name,
+        () => request(small),
+        () => request(large),
+      )
       expect(ratio < MAX_RATIO ? "linear" : summary).toBe("linear")
     }, 30_000)
+
+    // On a real disk each of these reads a file or looks for one, which processor time does not
+    // show, so the number of them must grow no faster than the input.
+    test(`${name}: 10 times the input asks for templates at most 10 times as often`, async () => {
+      const counts = async (ws: ReturnType<typeof workspace>) => {
+        ws.calls.resolve = 0
+        ws.calls.analysisOf = 0
+        await request(ws)
+        return { ...ws.calls }
+      }
+      const small = await counts(build(100))
+      const large = await counts(build(1000))
+      expect(large.resolve).toBeLessThanOrEqual(10 * Math.max(small.resolve, 1))
+      expect(large.analysisOf).toBeLessThanOrEqual(10 * Math.max(small.analysisOf, 1))
+    })
   }
 })

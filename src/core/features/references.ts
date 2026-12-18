@@ -177,7 +177,9 @@ export function localReferences(
   }
   if (symbol.kind === "macro")
     return (
-      macroReferences(analysis, [symbol.name], symbol.template, forRename).get(symbol.name) ?? []
+      macroReferences(analysis, new Set([symbol.name]), symbol.template, forRename).get(
+        symbol.name,
+      ) ?? []
     )
   out.push(symbol.definition)
   const resolved = resolveVariables(analysis.ast, model)
@@ -192,21 +194,27 @@ export function localReferences(
 /**
  * `localReferences` for several macros at once, by name: one walk over the file instead of one
  * per macro. `template` is where the macros are imported from, or none for macros defined here.
+ * Only names that occur get an entry, so asking for many names costs no more per file than the
+ * file itself.
  */
 export function macroReferences(
   analysis: Analysis,
-  names: Iterable<string>,
+  names: ReadonlySet<string>,
   template?: string,
   forRename = false,
 ): Map<string, ast.Range[]> {
   const out = new Map<string, ast.Range[]>()
-  for (const name of names) out.set(name, [])
+  const add = (name: string, range: ast.Range) => {
+    if (!names.has(name)) return
+    const ranges = out.get(name)
+    if (ranges) ranges.push(range)
+    else out.set(name, [range])
+  }
   const { model } = analysis
   if (!template) {
-    for (const m of model.macros) out.get(m.name)?.push(m.nameRange)
+    for (const m of model.macros) add(m.name, m.nameRange)
     forEachExpr(analysis, (e) => {
-      if (e.type === "Call" && e.callee.type === "Variable")
-        out.get(e.callee.name)?.push(e.callee.range)
+      if (e.type === "Call" && e.callee.type === "Variable") add(e.callee.name, e.callee.range)
     })
     return out
   }
@@ -217,9 +225,8 @@ export function macroReferences(
     if (imp.ref.literalName !== template) continue
     if (imp.kind === "from") {
       for (const n of imp.names ?? []) {
-        const ranges = out.get(n.name.name)
-        if (!ranges) continue
-        ranges.push(n.name.range)
+        if (!names.has(n.name.name)) continue
+        add(n.name.name, n.name.range)
         if (forRename && n.alias) continue
         const callName = (n.alias ?? n.name).name
         const called = callNames.get(callName) ?? []
@@ -231,13 +238,13 @@ export function macroReferences(
   forEachExpr(analysis, (e) => {
     if (e.type !== "Call") return
     if (e.callee.type === "Variable")
-      for (const name of callNames.get(e.callee.name) ?? []) out.get(name)?.push(e.callee.range)
+      for (const name of callNames.get(e.callee.name) ?? []) add(name, e.callee.range)
     if (
       e.callee.type === "Member" &&
       e.callee.object.type === "Variable" &&
       namespaces.has(e.callee.object.name)
     )
-      out.get(e.callee.property.name)?.push(e.callee.property.range)
+      add(e.callee.property.name, e.callee.property.range)
   })
   return out
 }

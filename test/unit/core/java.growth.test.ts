@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { maskJava, parseJava } from "../../../src/core"
+import { growth, MAX_RATIO } from "../growth"
 
 /** As in parser.growth.test.ts: 10 times the input may take at most 30 times as long. */
-const MAX_RATIO = 30
 
 const SHAPES: Record<string, (n: number) => string> = {
   "many fields": (n) =>
@@ -36,13 +36,20 @@ function baseSize(build: (n: number) => string): number {
 
 describe("Java parse time growth", () => {
   for (const [shape, build] of Object.entries(SHAPES)) {
-    test(`${shape}: 10 times the input takes at most ${MAX_RATIO} times as long`, () => {
+    test(`${shape}: 10 times the input takes at most ${MAX_RATIO} times as long`, async () => {
       const n = baseSize(build)
-      expect(fastest(build(n * 10)) / fastest(build(n))).toBeLessThan(MAX_RATIO)
-    })
+      const small = build(n)
+      const large = build(n * 10)
+      const { ratio, summary } = await growth(
+        shape,
+        () => parseJava(small, "/X.java"),
+        () => parseJava(large, "/X.java"),
+      )
+      expect(ratio < MAX_RATIO ? "linear" : summary).toBe("linear")
+    }, 30_000)
   }
 
-  test("masking Kotlin strings stays linear on templates that never close", () => {
+  test("masking Kotlin strings stays linear on templates that never close", async () => {
     const shapes = [
       (n: number) => 'val a = "${f(\n'.repeat(n),
       (n: number) => `${'val a = "${f(\n'.repeat(n)}}`,
@@ -61,9 +68,16 @@ describe("Java parse time growth", () => {
       }
       let n = 1000
       while (n < 200_000 && time(n) < 2) n *= 2
-      expect(time(n * 10) / time(n)).toBeLessThan(MAX_RATIO)
+      const small = build(n)
+      const large = build(n * 10)
+      const { ratio, summary } = await growth(
+        "masking",
+        () => maskJava(small, { kotlin: true }),
+        () => maskJava(large, { kotlin: true }),
+      )
+      expect(ratio < MAX_RATIO ? "linear" : summary).toBe("linear")
     }
-  })
+  }, 30_000)
 
   test("deeply nested classes don't overflow the stack", () => {
     const depth = 20_000
