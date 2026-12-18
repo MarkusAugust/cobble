@@ -8,6 +8,8 @@ import {
   documentSymbols,
   foldingRanges,
   hover,
+  lex,
+  regionTokensAt,
   signatureHelp,
 } from "../../../src/core"
 import { cursor, spec } from "./helpers"
@@ -17,6 +19,46 @@ const labels = (src: string, options = {}) => {
   const c = cursor(src)
   return completions(c.analysis, c.offset, spec, options).map((i) => i.label)
 }
+
+describe("tokens of the region at an offset", () => {
+  const at = (source: string, withText = true) => {
+    const offset = source.indexOf("§")
+    const text = source.slice(0, offset) + source.slice(offset + 1)
+    const region = regionTokensAt(lex(text).tokens, offset, withText ? text : undefined)
+    return region?.tokens.map((t) => `${t.kind} ${t.value} ${t.start}-${t.end}`) ?? null
+  }
+
+  test("a tag left open is lexed again up to the offset on the lines it was ended before", () => {
+    expect(at("<p>{% if a and\n   b is §\n<p>x</p>{% endif %}")).toEqual([
+      "name if 6-8",
+      "name a 9-10",
+      "operator and 11-14",
+      "name b 18-19",
+      "operator is 20-22",
+    ])
+    // Also inside an interpolation on those lines, with the offsets of the text.
+    expect(at('<p>{{ f(\n "#{ user.§\n<div>{% if a %}{% endif %}')).toEqual([
+      "name user 14-18",
+      "punctuation . 18-19",
+    ])
+    // Up to the start of the next tag, not past it.
+    expect(at("{% if a and\n b §{% endif %}")).toEqual([
+      "name if 3-5",
+      "name a 6-7",
+      "operator and 8-11",
+      "name b 13-14",
+    ])
+    expect(at("{% if a and\n b {% endif §%}")).toEqual(["name endif 18-23"])
+    // Not after a tag that has its close delimiter, and not without the text.
+    expect(at("{{ a }}\n b §\n{% endif %}")).toBeNull()
+    expect(at("<p>{% if a and\n   b is §\n<p>x</p>{% endif %}", false)).toBeNull()
+  })
+
+  test("an offset at the end of a string is in it only when the string is left open", () => {
+    expect(at('{{ "a #{ b.§')).toEqual(["name b 9-10", "punctuation . 10-11"])
+    expect(at('{{ "a #{ b }"§ }}')).toEqual(["string a #{ b } 3-13"])
+  })
+})
 
 describe("completion context", () => {
   test("outside pebble", () => {

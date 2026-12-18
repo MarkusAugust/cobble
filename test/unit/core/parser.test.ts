@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { analyze } from "../../../src/core"
+import { analyze, findPebbleRegions, maskPebble } from "../../../src/core"
 import type * as ast from "../../../src/core/ast"
+import { walk } from "../../../src/core/ast"
 import { lex } from "../../../src/core/lexer"
 import { parse } from "../../../src/core/parser"
 import { checkHalfTyped } from "./invariants"
@@ -851,4 +852,276 @@ describe("a tag whose close delimiter is missing", () => {
       expect(codes(text), text).toEqual([])
     }
   })
+})
+
+/**
+ * Recovery outputs pinned exactly, for inputs that told apart changes to the recovery rules which
+ * the other tests let through: the tokens, the diagnostics, the nodes with their ranges, and what
+ * the HTML language service sees.
+ */
+describe("pinned recovery outputs", () => {
+  const pinned = (text: string) => {
+    const lexed = lex(text)
+    const parsed = parse(text, { customTags: ["mytag"] })
+    const nodes: string[] = []
+    walk(parsed.ast.body, (n, parents) => {
+      let s = `${n.type}@${parents.length} ${n.range.start}-${n.range.end}`
+      if (n.type === "Unknown")
+        s += ` ${JSON.stringify(n.tag)} tag ${n.tagRange.start}-${n.tagRange.end} open ${n.openRange.start}-${n.openRange.end}`
+      if ("closeRange" in n && n.closeRange) s += ` close ${n.closeRange.start}-${n.closeRange.end}`
+      nodes.push(s)
+    })
+    return [
+      lexed.tokens
+        .map(
+          (t) =>
+            `${t.kind} ${JSON.stringify(t.value)} ${t.start}-${t.end}${t.unterminated ? " open" : ""}${t.parts ? ` parts ${t.parts.length}` : ""}`,
+        )
+        .join(" | "),
+      parsed.diagnostics.map((d) => `${d.code} ${d.start}-${d.end}`).join(" | "),
+      nodes.join(" | "),
+      maskPebble(text, findPebbleRegions(text)),
+    ]
+  }
+  const PINNED: [string, string[]][] = [
+    [
+      '{{ "a #{ b \n<p>{{ y }}</p>',
+      [
+        'printOpen "{{" 0-2 | string "a #{ b " 3-11 open parts 2 | printClose "" 11-11 | text "\\n<p>" 11-15 | printOpen "{{" 15-17 | name "y" 18-19 | printClose "}}" 20-22 | text "</p>" 22-26 | eof "" 26-26',
+        "E001 6-8 | E001 3-4 | E001 0-2",
+        "Print@0 0-11 | Text@0 11-15 | Print@0 15-22 | Text@0 22-26",
+        '   "a #{ b \n<p>       </p>',
+      ],
+    ],
+    [
+      '{{ "a }} {{ \\"b #{ c }} d" x }}',
+      [
+        'printOpen "{{" 0-2 | string "a " 3-6 open | printClose "}}" 6-8 | text " " 8-9 | printOpen "{{" 9-11 | unknown "\\\\" 12-13 | string "b #{ c " 13-21 open parts 2 | printClose "}}" 21-23 | text " d\\" x }}" 23-31 | eof "" 31-31',
+        "E001 3-4 | E006 12-13 | E001 16-18 | E001 13-14",
+        "Print@0 0-8 | Text@0 8-9 | Print@0 9-23 | Text@0 23-31",
+        '                        d" x }}',
+      ],
+    ],
+    [
+      '{{ "a }} {{ "b #{ c }} d" x }}',
+      [
+        'printOpen "{{" 0-2 | string "a " 3-6 open | printClose "}}" 6-8 | text " " 8-9 | printOpen "{{" 9-11 | string "b #{ c " 12-20 open parts 2 | printClose "}}" 20-22 | text " d\\" x }}" 22-30 | eof "" 30-30',
+        "E001 3-4 | E001 15-17 | E001 12-13",
+        "Print@0 0-8 | Text@0 8-9 | Print@0 9-22 | Text@0 22-30",
+        '                       d" x }}',
+      ],
+    ],
+    [
+      '{{ "{{\nx" ~ name\n<p>{{ y }}</p>',
+      [
+        'printOpen "{{" 0-2 | string "" 3-4 open | printClose "" 4-4 | printOpen "{{" 4-6 | printClose "" 6-6 | text "\\nx\\" ~ name\\n<p>" 6-20 | printOpen "{{" 20-22 | name "y" 23-24 | printClose "}}" 25-27 | text "</p>" 27-31 | eof "" 31-31',
+        "E001 3-4 | E001 0-2 | E001 4-6 | E006 4-6",
+        "Print@0 0-4 | Print@0 4-6 | Text@0 6-20 | Print@0 20-27 | Text@0 27-31",
+        '   "  \nx" ~ name\n<p>       </p>',
+      ],
+    ],
+    [
+      "{{\r{{%",
+      [
+        'printOpen "{{" 0-2 | printClose "" 2-2 | text "\\r" 2-3 | printOpen "{{" 3-5 | operator "%" 5-6 | eof "" 6-6',
+        "E001 0-2 | E001 3-5 | E006 0-2 | E006 5-6",
+        "Print@0 0-2 | Text@0 2-3 | Print@0 3-6",
+        "  \r  %",
+      ],
+    ],
+    [
+      "{{\n'{%",
+      [
+        'printOpen "{{" 0-2 | printClose "" 2-2 | text "\\n\'" 2-4 | executeOpen "{%" 4-6 | eof "" 6-6',
+        "E001 0-2 | E001 4-6 | E006 0-2",
+        'Print@0 0-2 | Text@0 2-4 | Unknown@0 4-6 "" tag 6-6 open 4-6',
+        "  \n'  ",
+      ],
+    ],
+    [
+      "{%\r#{#",
+      [
+        'executeOpen "{%" 0-2 | executeClose "" 2-2 | text "\\r#" 2-4 | commentOpen "{#" 4-6 | eof "" 6-6',
+        "E001 0-2 | E001 4-6",
+        'Unknown@0 0-2 "" tag 2-2 open 0-2 | Text@0 2-4 | Comment@0 4-6',
+        "  \r#  ",
+      ],
+    ],
+    [
+      "{%\t{%",
+      [
+        'executeOpen "{%" 0-2 | executeClose "" 3-3 | executeOpen "{%" 3-5 | eof "" 5-5',
+        "E001 0-2 | E001 3-5",
+        'Unknown@0 0-3 "" tag 2-2 open 0-3 | Unknown@0 3-5 "" tag 5-5 open 3-5',
+        "  \t  ",
+      ],
+    ],
+    [
+      '{{"#{#',
+      [
+        'printOpen "{{" 0-2 | string "#" 2-4 open | printClose "" 4-4 | commentOpen "{#" 4-6 | eof "" 6-6',
+        "E001 2-3 | E001 0-2 | E001 4-6",
+        "Print@0 0-4 | Comment@0 4-6",
+        '  "#  ',
+      ],
+    ],
+    [
+      '{{ "#{# x\r #} {{ y }}',
+      [
+        'printOpen "{{" 0-2 | string "#{# x" 3-9 open parts 1 | printClose "" 9-9 | text "\\r #} " 9-14 | printOpen "{{" 14-16 | name "y" 17-18 | printClose "}}" 19-21 | eof "" 21-21',
+        "E006 6-7 | E001 4-6 | E001 3-4 | E001 0-2",
+        "Print@0 0-9 | Text@0 9-14 | Print@0 14-21",
+        '   "#{# x\r #}        ',
+      ],
+    ],
+    [
+      '{{ "#{# a } x\n #{# b } y {{ z }}',
+      [
+        'printOpen "{{" 0-2 | string "#{# a } x" 3-13 open parts 2 | printClose "" 13-13 | text "\\n #" 13-16 | commentOpen "{#" 16-18 | commentText " b } y {{ z }}" 18-32 | eof "" 32-32',
+        "E006 6-7 | E001 3-4 | E001 0-2 | E001 16-18",
+        "Print@0 0-13 | Text@0 13-16 | Comment@0 16-32",
+        '   "#{# a } x\n #                ',
+      ],
+    ],
+    [
+      '{{ "a #{ "#{{ x }}',
+      [
+        'printOpen "{{" 0-2 | string "a #{ \\"#" 3-11 open parts 2 | printClose "" 11-11 | printOpen "{{" 11-13 | name "x" 14-15 | printClose "}}" 16-18 | eof "" 18-18',
+        "E001 9-10 | E001 6-8 | E001 3-4 | E001 0-2",
+        "Print@0 0-11 | Print@0 11-18",
+        '   "a #{ "#       ',
+      ],
+    ],
+    [
+      '{{ "a }}" ~ "{{ b" ~ c\n<p>{{ d }}</p>',
+      [
+        'printOpen "{{" 0-2 | string "a " 3-6 open | printClose "}}" 6-8 | text "\\" ~ \\"" 8-13 | printOpen "{{" 13-15 | name "b" 16-17 | string " ~ c" 17-22 open | printClose "" 22-22 | text "\\n<p>" 22-26 | printOpen "{{" 26-28 | name "d" 29-30 | printClose "}}" 31-33 | text "</p>" 33-37 | eof "" 37-37',
+        "E001 3-4 | E001 17-18 | E001 13-15 | E006 17-22",
+        "Print@0 0-8 | Text@0 8-13 | Print@0 13-22 | Text@0 22-26 | Print@0 26-33 | Text@0 33-37",
+        '        " ~ "   b" ~ c\n<p>       </p>',
+      ],
+    ],
+    [
+      '{{ "{{" ~ name\r<p>{{ x }}</p>',
+      [
+        'printOpen "{{" 0-2 | string "{{" 3-7 | operator "~" 8-9 | name "name" 10-14 | printClose "" 14-14 | text "\\r<p>" 14-18 | printOpen "{{" 18-20 | name "x" 21-22 | printClose "}}" 23-25 | text "</p>" 25-29 | eof "" 29-29',
+        "E001 0-2",
+        "Print@0 0-14 | Text@0 14-18 | Print@0 18-25 | Text@0 25-29",
+        '   "{{" ~ name\r<p>       </p>',
+      ],
+    ],
+    [
+      "{%else",
+      [
+        'executeOpen "{%" 0-2 | name "else" 2-6 | eof "" 6-6',
+        "E001 0-2",
+        'Unknown@0 0-6 "else" tag 2-6 open 0-6',
+        "  else",
+      ],
+    ],
+    [
+      "{%end",
+      [
+        'executeOpen "{%" 0-2 | name "end" 2-5 | eof "" 5-5',
+        "E001 0-2",
+        'Unknown@0 0-5 "end" tag 2-5 open 0-5',
+        "  end",
+      ],
+    ],
+    [
+      "{% if a %}x{% endif\n{% if b %}y{% endif %}",
+      [
+        'executeOpen "{%" 0-2 | name "if" 3-5 | name "a" 6-7 | executeClose "%}" 8-10 | text "x" 10-11 | executeOpen "{%" 11-13 | name "endif" 14-19 | executeClose "" 19-19 | text "\\n" 19-20 | executeOpen "{%" 20-22 | name "if" 23-25 | name "b" 26-27 | executeClose "%}" 28-30 | text "y" 30-31 | executeOpen "{%" 31-33 | name "endif" 34-39 | executeClose "%}" 40-42 | eof "" 42-42',
+        "E001 11-13",
+        "If@0 0-19 close 11-19 | Text@1 10-11 | Text@0 19-20 | If@0 20-42 close 31-42 | Text@1 30-31",
+        "          x   endif\n          y           ",
+      ],
+    ],
+    [
+      "{% if a %}{% endif\n{% endif",
+      [
+        'executeOpen "{%" 0-2 | name "if" 3-5 | name "a" 6-7 | executeClose "%}" 8-10 | executeOpen "{%" 10-12 | name "endif" 13-18 | executeClose "" 18-18 | text "\\n" 18-19 | executeOpen "{%" 19-21 | name "endif" 22-27 | eof "" 27-27',
+        "E001 10-12 | E001 19-21 | E003 22-27",
+        'If@0 0-18 close 10-18 | Text@0 18-19 | Unknown@0 19-27 "endif" tag 22-27 open 19-27',
+        "             endif\n   endif",
+      ],
+    ],
+    [
+      "{%g",
+      [
+        'executeOpen "{%" 0-2 | name "g" 2-3 | eof "" 3-3',
+        "E001 0-2",
+        'Unknown@0 0-3 "g" tag 2-3 open 0-3',
+        "  g",
+      ],
+    ],
+    [
+      "{%",
+      ['executeOpen "{%" 0-2 | eof "" 2-2', "E001 0-2", 'Unknown@0 0-2 "" tag 2-2 open 0-2', "  "],
+    ],
+    [
+      "{% ",
+      ['executeOpen "{%" 0-2 | eof "" 3-3', "E001 0-2", 'Unknown@0 0-3 "" tag 2-2 open 0-3', "   "],
+    ],
+    [
+      '{%"',
+      [
+        'executeOpen "{%" 0-2 | string "" 2-3 open | eof "" 3-3',
+        "E001 2-3 | E001 0-2",
+        'Unknown@0 0-3 "" tag 2-2 open 0-3',
+        '  "',
+      ],
+    ],
+    [
+      "{{{#>",
+      [
+        'printOpen "{{" 0-2 | printClose "" 2-2 | commentOpen "{#" 2-4 | commentText ">" 4-5 | eof "" 5-5',
+        "E001 0-2 | E001 2-4 | E006 0-2",
+        "Print@0 0-2 | Comment@0 2-5",
+        "     ",
+      ],
+    ],
+    ["{{", ['printOpen "{{" 0-2 | eof "" 2-2', "E001 0-2 | E006 0-2", "Print@0 0-2", "  "]],
+  ]
+  for (const [text, expected] of PINNED) {
+    test(JSON.stringify(text), () => {
+      expect(pinned(text)).toEqual(expected)
+    })
+  }
+
+  test("a word operator over a line break in an interpolation left open ends without hanging", () => {
+    // Lexed apart, so that a loop that never ends fails this test instead of stopping the run.
+    const text = '{{ "a #{ x is\nnot y } b\n{{ c }}'
+    const script = `import { lex, parse } from ${JSON.stringify(`${import.meta.dir}/../../../src/core`)}
+      const text = ${JSON.stringify(text)}
+      console.log(JSON.stringify([
+        lex(text).tokens.map((t) => [t.kind, t.start, t.end, t.unterminated ?? false]),
+        parse(text).diagnostics.map((d) => [d.code, d.start, d.end]),
+        parse(text).ast.body.map((n) => [n.type, n.range.start, n.range.end]),
+      ]))`
+    const run = Bun.spawnSync(["bun", "-e", script], { timeout: 20_000 })
+    expect(JSON.parse(run.stdout.toString() || "null")).toEqual([
+      [
+        ["printOpen", 0, 2, false],
+        ["string", 3, 17, true],
+        ["printClose", 18, 18, false],
+        ["text", 18, 24, false],
+        ["printOpen", 24, 26, false],
+        ["name", 27, 28, false],
+        ["printClose", 29, 31, false],
+        ["eof", 31, 31, false],
+      ],
+      [
+        ["E001", 6, 8],
+        ["E001", 3, 4],
+        ["E001", 0, 2],
+        ["E006", 17, 17],
+      ],
+      [
+        ["Print", 0, 18],
+        ["Text", 18, 24],
+        ["Print", 24, 31],
+      ],
+    ])
+  }, 30_000)
 })
