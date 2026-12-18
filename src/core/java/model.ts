@@ -684,8 +684,10 @@ export class JavaModel {
     const statement = receiver === "this" ? BLOCK_THIS : BLOCK_IT
     // What came last before a `{`, to tell a control-flow block, whose statements are this
     // block's own, from a lambda or a class body, which is skipped: `control` after `if (…)`,
-    // `for (…)` and the like, `arrow` after a `->`.
-    let last = "other" as "word" | "control" | "arrow" | "other"
+    // `for (…)` and the like, `arrow` after a `->`, `start` where a statement starts, as after
+    // `;`, `{` or `}`, where a `{` in Java opens a block that runs in place.
+    const java = !this.kotlinMethods.has(method)
+    let last = "start" as "word" | "control" | "arrow" | "start" | "other"
     let word = ""
     // For each control-flow block read into: whether it is a `switch` or `when` body, where a
     // `->` before a block starts a branch; elsewhere it starts a lambda's body.
@@ -694,10 +696,12 @@ export class JavaModel {
     while (i < close) {
       const ch = masked[i]
       if (ch === "{") {
+        // In Kotlin a `{` where a statement starts is a lambda, which doesn't run.
         const control =
           last === "control" ||
           (last === "word" && CONTROL_BLOCK.has(word)) ||
-          (last === "arrow" && opened[opened.length - 1] === true)
+          (last === "arrow" && opened[opened.length - 1] === true) ||
+          (last === "start" && java)
         const branches =
           (last === "control" && (word === "switch" || word === "when")) ||
           (last === "word" && word === "when")
@@ -705,6 +709,7 @@ export class JavaModel {
         if (control && !initializers) {
           // Read on into it; its `}` ends it below.
           opened.push(branches)
+          last = "start"
           i++
           continue
         }
@@ -728,7 +733,7 @@ export class JavaModel {
       if (ch === "}") {
         // Only a block read into ends here; the others were skipped whole.
         opened.pop()
-        last = "other"
+        last = "start"
         i++
         continue
       }
@@ -736,7 +741,13 @@ export class JavaModel {
         !NAME_PART.test(ch) ||
         (i > 0 && (NAME_PART.test(masked[i - 1]) || masked[i - 1] === "."))
       ) {
-        last = ch === ">" && masked[i - 1] === "-" ? "arrow" : "other"
+        // A Java statement may follow a `:`, as in `case 1: { … }`.
+        last =
+          ch === ">" && masked[i - 1] === "-"
+            ? "arrow"
+            : ch === ";" || (ch === ":" && java)
+              ? "start"
+              : "other"
         i++
         continue
       }
@@ -1182,13 +1193,43 @@ export class JavaModel {
     // The first declaration of the name counts, wherever the name is used: telling scopes apart
     // would take more than a pattern, so a name declared again in a later block keeps the first
     // one's type.
+    const kotlin = this.kotlinMethods.has(method)
+    // A for-each variable: Java's `for (Type name : items)` or `for (var name : items)`, Kotlin's
+    // `for (name in items)` or `for (name: Type in items)`. Without a type, it is the items'
+    // element type.
+    const loop = (
+      kotlin
+        ? new RegExp(`\\bfor\\s*\\(\\s*${pattern}\\s*(?::\\s*([^()]+?))?\\s+in\\b`, "u")
+        : new RegExp(
+            `\\bfor\\s*\\(\\s*(?:(?:final|@[\\p{L}_$][\\p{L}\\p{N}_$.]*(?:\\s*\\([^()]*\\))?)\\s+)*([\\p{L}_$][\\p{L}\\p{N}\\p{M}_$<>,.\\[\\] ?]*?)\\s+${pattern}\\s*:`,
+            "u",
+          )
+    ).exec(masked)
     // Kotlin: `val name: Type = …`, `val name = expr` (the `=` may start the next line), or
     // `val name: Type` set later, when no `=` comes before the next statement. Java's `var` is
-    // read here too.
-    const kt = new RegExp(
-      `\\b(?:val|var)\\s+${pattern}[ \\t]*(?::[ \\t]*([^=\\r\\n;]+?))?\\s*(?:(=)\\s*|(?=[\\r\\n;}]|$))`,
-      "u",
-    ).exec(masked)
+    // read here too, always with its `=`. A type ends at its line, `;`, a bracket or a brace.
+    let kt: RegExpExecArray | undefined
+    for (const m of masked.matchAll(
+      new RegExp(
+        `\\b(?:val|var)\\s+${pattern}[ \\t]*(?::[ \\t]*([^=\\r\\n;(){}]+?))?\\s*(?:(=)\\s*|(?=[\\r\\n;}]|$))`,
+        "gu",
+      ),
+    )) {
+      if (kotlin || m[2]) {
+        kt = m
+        break
+      }
+    }
+    if (loop && (!kt || loop.index < kt.index)) {
+      const typeText = loop[1]?.trim()
+      if (typeText && typeText !== "var") return parseType(typeText.replace(/\?/g, ""))
+      const open = masked.indexOf("(", loop.index)
+      const close = closingParen(masked, open)
+      if (close === -1) return undefined
+      const from = loop.index + loop[0].length
+      const items = this.inferType(method.body.slice(from, close), cls, method, depth + 1)
+      return this.elementType(items)
+    }
     if (kt) {
       if (kt[1]) return parseType(kt[1].replace(/\?/g, "").trim())
       if (!kt[2]) return undefined
