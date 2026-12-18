@@ -1135,9 +1135,10 @@ export class JavaModel {
     const masked = this.mask(method)
     // A name may hold `$`, which a pattern reads as the end of the line.
     const pattern = name.replaceAll("$", "\\$")
-    // Kotlin: `val name: Type = …`, `val name = expr`, or `val name: Type` set later.
+    // Kotlin: `val name: Type = …`, `val name = expr` (the `=` may start the next line), or
+    // `val name: Type` set later, when no `=` comes before the next statement.
     const kt = new RegExp(
-      `\\b(?:val|var)\\s+${pattern}[ \\t]*(?::[ \\t]*([^=\\r\\n;]+?))?[ \\t]*(?:(=)\\s*|(?=[\\r\\n;}]|$))`,
+      `\\b(?:val|var)\\s+${pattern}[ \\t]*(?::[ \\t]*([^=\\r\\n;]+?))?\\s*(?:(=)\\s*|(?=[\\r\\n;}]|$))`,
       "u",
     ).exec(masked)
     if (kt) {
