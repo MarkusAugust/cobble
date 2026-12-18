@@ -322,6 +322,16 @@ describe("scopes of embeds, imports and the loop's own names", () => {
     expect(tokenAt(text, text.indexOf("input"))).toBe("macro")
   })
 
+  test("an import in an embed is visible only in the embed", () => {
+    const text =
+      '{% embed "e" %}{% block b %}{% import "f" as forms %}{{ forms }}{% endblock %}{% endembed %}{{ forms }}'
+    expect(occurrences(text, "forms")).toEqual([
+      "def - refs - variable[declaration,readonly]",
+      "def 0 refs 0,1 variable[readonly]",
+      "def - refs - none",
+    ])
+  })
+
   test("an import in an if is known in the whole template", () => {
     const before = '{{ forms.input() }}{% if c %}{% import "f" as forms %}{% endif %}'
     expect(tokenAt(before, 3)).toBe("variable[readonly]")
@@ -388,6 +398,16 @@ describe("a template that extends another", () => {
     expect(occurrences(text, "title")).toEqual([
       "def 1 refs 0,1 variable",
       "def - refs 0,1 variable[declaration]",
+    ])
+  })
+
+  test("a block in a top-level loop is rendered by the parent, outside the loop", () => {
+    const text =
+      '{% extends "p" %}{% set a = 1 %}{% for a in xs %}{% block x %}{{ a }}{% endblock %}{% endfor %}'
+    expect(occurrences(text, "a")).toEqual([
+      "def - refs 0,2 variable[declaration]",
+      "def - refs 1 variable[declaration]",
+      "def 0 refs 0,2 variable",
     ])
   })
 
@@ -620,8 +640,12 @@ describe("cases from mutation testing", () => {
 })
 
 describe("what Pebble itself would read", () => {
-  /** Pieces without imports, whose aliases are known in the whole template on purpose. */
+  /**
+   * Imports outside loops, macros and embeds are known in the whole template on purpose, so a
+   * use before one resolves to the alias where Pebble has nothing yet; that is not checked.
+   */
   const ORACLE_PIECES = [
+    ...['{% extends "p" %}', '{% import "t" as c %}'],
     ...["{% set a = a %}", "{% set b = a %}", "{% set a = b ~ 1 %}", "{% set c = c %}"],
     ...["{% for a in a %}", "{% for b in a %}", "{% else %}", "{% endfor %}"],
     ...["{% if a %}", "{% elseif b %}", "{% else %}", "{% endif %}"],
@@ -662,7 +686,7 @@ describe("what Pebble itself would read", () => {
           if (!read) continue
           const sites = [...read].filter((s) => /^\d+$/.test(s)).map(Number)
           const v = resolution.variables.get(e)
-          if (v && v.kind !== "loop" && v.kind !== "context")
+          if (v && v.kind !== "loop" && v.kind !== "context" && v.kind !== "import-alias")
             expect(read).toContain(String(v.range?.start))
           if (sites.length > 0) expect(v).toBeDefined()
           for (const site of sites) {

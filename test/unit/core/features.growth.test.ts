@@ -140,6 +140,22 @@ const CASES: [string, () => unknown, () => unknown][] = [
     ),
   ],
   [
+    // Each loop's end looks only at names that may read differently on its next round.
+    "the variables of many sets inside loops nested 10 times as deep",
+    ...(
+      [
+        [48, 2000],
+        [480, 20000],
+      ] as const
+    ).map(([d, n]) =>
+      prepared(
+        `${"{% for x in xs %}".repeat(d)}${many(n, (i) => `{% set v${i} = 1 %}`)}${"{% endfor %}".repeat(d)}`,
+        "",
+        (a) => resolveVariables(a.ast, a.model),
+      ),
+    ),
+  ] as [string, () => unknown, () => unknown],
+  [
     "the variables of a macro with many imports",
     ...([200, 2000].map((n) =>
       prepared(
