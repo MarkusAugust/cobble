@@ -323,6 +323,8 @@ describe("scopes of embeds, imports and the loop's own names", () => {
   })
 
   test("an import in an if is known in the whole template", () => {
+    const before = '{{ forms.input() }}{% if c %}{% import "f" as forms %}{% endif %}'
+    expect(tokenAt(before, 3)).toBe("variable[readonly]")
     const text = '{% if c %}{% import "f" as forms %}{% endif %}{{ forms.input() }}'
     expect(occurrences(text, "forms")).toEqual([
       "def - refs - variable[declaration,readonly]",
@@ -593,6 +595,12 @@ describe("cases from mutation testing", () => {
   test("a method on a set variable is no macro", () => {
     const text = "{% set a = 1 %}{{ a.b() }}"
     expect(tokenAt(text, text.indexOf("b("))).toBe("none")
+  })
+
+  test("a set is not visible at its own start, and an else's set is at its end", () => {
+    expect(visibleAt("{% set a = 1 %}", 0)).toEqual(["_context"])
+    const text = "{% for x in xs %}{% else %}{% set a = 1 %}{% endfor %}"
+    expect(visibleAt(text, text.indexOf("{% endfor"))).toEqual(["_context", "a"])
   })
 
   test("inFor is false before a loop", () => {
