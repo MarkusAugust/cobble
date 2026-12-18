@@ -151,7 +151,6 @@ describe("linked editing", () => {
     const settings = vscode.workspace.getConfiguration("editor")
     await settings.update("linkedEditing", true, vscode.ConfigurationTarget.Global)
     try {
-      // A file on disk: in an untitled document VS Code mirrors the edit whatever the pattern.
       const uri = fileUri(`templates/linked-editing-${++files}.peb`)
       await vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(text))
       const doc = await vscode.workspace.openTextDocument(uri)
