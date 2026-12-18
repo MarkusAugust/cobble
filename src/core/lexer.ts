@@ -134,10 +134,8 @@ class Lexer {
   /** Where the content of the tag being lexed starts, and how many diagnostics came before. */
   private tagStart = 0
   private tagDiagnostics = 0
-  /** Where a string being cut ends at the latest: its first line break, see `cutString`. */
+  /** Where a string being cut ends at the latest: its tag's first line break, see `endUnclosed`. */
   private stopAt = -1
-  /** Set when a string was cut at a line break, which ends its tag there too. */
-  private cutAtLineBreak = false
   private readonly budget: number
   readonly tokens: Token[] = []
   readonly diagnostics: Diagnostic[] = []
@@ -311,20 +309,19 @@ class Lexer {
     for (;;) {
       const tokenEnd = this.pos
       this.skipWhitespace()
+      if (!close && this.cutting && this.atStop()) {
+        // Not past the line break it stops at, which the whitespace just read may hold.
+        this.pos = Math.max(tokenEnd, this.stopAt)
+        return false
+      }
       if (this.pos >= this.text.length) return false
       if (this.atOpen()) {
         if (close) this.endUnclosed(out, close, tokenEnd)
         return false
       }
-      if (!close && this.cutting && (this.atBlockClose() || this.atStop())) return false
+      if (!close && this.cutting && this.atBlockClose()) return false
       if (!close && this.text[this.pos] === "}" && curlyDepth === 0) return true
       const token = this.readToken(state === "execute" || curlyDepth === 0 ? close : null)
-      if (this.cutAtLineBreak) {
-        this.cutAtLineBreak = false
-        out.push(token)
-        if (close) out.push({ kind: close, value: "", start: this.pos, end: this.pos })
-        return false
-      }
       const { kind, value: ch, start } = token
       if (kind === close) {
         out.push(token)
@@ -462,27 +459,15 @@ class Lexer {
   }
 
   /**
-   * Scans a string to be cut. One cut before another tag on a later line than its quote is
-   * scanned again and ends at its first line break, and so does its tag, so that both stay on
-   * the line being typed instead of taking in the HTML up to that tag.
+   * Scans a string to be cut. One cut before another tag on a later line is cut again at its
+   * first line break when its tag ends, see `endUnclosed`.
    */
   private cutString(quote: '"' | "'"): Token {
-    const start = this.pos
-    const diagnostics = this.diagnostics.length
     this.cutting = true
     try {
-      const token = this.scanString(quote, true).token
-      const lineBreak = this.atOpen() ? this.text.slice(start, this.pos).search(/[\r\n]/) : -1
-      if (lineBreak === -1) return token
-      this.wasted += this.pos - start
-      this.pos = start
-      this.diagnostics.length = diagnostics
-      this.stopAt = start + lineBreak
-      this.cutAtLineBreak = true
       return this.scanString(quote, true).token
     } finally {
       this.cutting = false
-      this.stopAt = -1
     }
   }
 

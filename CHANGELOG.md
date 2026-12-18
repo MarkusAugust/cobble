@@ -53,8 +53,11 @@ picks up changed custom tags and new workspace folders straight away.
   diagnostics. Valid templates parse as before. The one exception is a map whose first key is a
   map written without a space, like `{{"a": 1}: 2}`, which now needs one: `{ {"a": 1}: 2}`. A
   valid string that contains `}}`, `{{` or `{%` also stays whole while the rest of its tag is
-  half typed, as in `{{ "}}" | }}` or `{{ "{{" ~ name` on a line of its own, but not when its
-  tag's `}}` or `%}` is missing too and the string holds that delimiter before any `{{` or `{%`.
+  half typed, as in `{{ "}}" | }}`. When the tag's `}}` or `%}` is missing too, the string stays
+  whole only when it is on one line, has a `{{` or `{%` before any `}}` or `%}`, and what
+  follows it up to the next tag on a later line still reads as an expression, as in
+  `{{ "{{" ~ name` with the next tag on the line below. Completion works on every line of a tag
+  left open, up to the next tag.
 - An `{% if %}` without its `{% endif %}` no longer folds its branches to the end of the file.
 - Very deep nesting, such as thousands of `(` or `{% if %}` tags, no longer overflows the stack
   in the language server and leaves the file without any features.

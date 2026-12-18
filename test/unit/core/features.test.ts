@@ -59,6 +59,33 @@ describe("completion context", () => {
     })
   })
 
+  test("on the later lines of a tag left open, which its region leaves out", () => {
+    expect(ctx("{% if a and\n   b is §\n<p>x</p>{% endif %}")).toMatchObject({ kind: "testName" })
+    const call = '{{ forms.input(\n "email",\n value=user | §\n<div>{% block x %}{% endblock %}'
+    expect(ctx(call)).toMatchObject({ kind: "filterName" })
+    expect(ctx(call.replace("user | §", "user.§"))).toMatchObject({
+      kind: "member",
+      base: ["user"],
+    })
+    expect(ctx('{% include "a" with {\n "k": §\n<div>{% if a %}{% endif %}')).toMatchObject({
+      kind: "expression",
+    })
+    // Not past the next tag, nor in a tag that is closed.
+    expect(ctx("{% if a and\n   b\n<p>x</p>{% endif %}§")).toMatchObject({ kind: "outside" })
+    expect(ctx("{% if a %}\n<p>§</p>{% endif %}")).toMatchObject({ kind: "outside" })
+  })
+
+  test("in an interpolation left open at the end of a line", () => {
+    expect(ctx('<p>{{ "Hi #{user.§\n{% block head %}{% endblock %}')).toMatchObject({
+      kind: "member",
+      base: ["user"],
+    })
+    expect(ctx('<p>{{ "Hi #{user.§</p>\n{% block head %}{% endblock %}')).toMatchObject({
+      kind: "member",
+      base: ["user"],
+    })
+  })
+
   test("tag names", () => {
     expect(ctx("{% §")).toMatchObject({ kind: "tagName", prefix: "" })
     expect(ctx("{% en§")).toMatchObject({ kind: "tagName", prefix: "en" })
