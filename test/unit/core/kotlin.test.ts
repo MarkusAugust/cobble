@@ -666,3 +666,23 @@ describe("kotlin sums of maps and additions to a local map", () => {
     expect(names(model, "v")).toEqual(["a", "b"])
   })
 })
+
+describe("a local map that is added to itself", () => {
+  const names = (text: string, kotlin: boolean, view: string) => {
+    const file = kotlin ? parseKotlin(text, "/K.kt") : parseJava(text, "/C.java")
+    return new JavaModel([file]).attributesForView(view).map((a) => a.name)
+  }
+
+  test("still holds each key once, however often it is added", () => {
+    const kotlin = `package a\nfun Route.f() {\n  get("/") {\n    val m = mutableMapOf<String, Any>("a" to 1)\n${"    m += m\n".repeat(1000)}    call.respond(PebbleContent("v", m))\n  }\n}`
+    expect(names(kotlin, true, "v")).toEqual(["a"])
+    const java = `package a;\nclass C {\n  void f(Context ctx) {\n    Map<String, Object> m = new HashMap<>(Map.of("a", 1));\n${"    m.putAll(m);\n".repeat(1000)}    ctx.render("v", m);\n  }\n}`
+    expect(names(java, false, "v")).toEqual(["a"])
+  })
+
+  test("a key added to a copy of a local map doesn't reach the map itself", () => {
+    const text = `package a\nfun Route.f() {\n  get("/") {\n    val m = mapOf("a" to 1)\n    call.respond(PebbleContent("v", m.plus("b" to 2)))\n    call.respond(PebbleContent("w", m))\n  }\n}`
+    expect(names(text, true, "v")).toEqual(["a", "b"])
+    expect(names(text, true, "w")).toEqual(["a"])
+  })
+})

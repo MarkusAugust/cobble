@@ -65,6 +65,14 @@ const SHAPES: Record<string, (n: number) => string> = {
     kotlin(
       `    val m = mutableMapOf<String, Any>()\n${numbered(n, (i) => `    m += "k${i}" to ${i}\n    m.putAll(mapOf("p${i}" to 1))\n`)}    model.addAllAttributes(m)\n`,
     ),
+  "a local map added to itself many times": (n) =>
+    kotlin(
+      `    val m = mutableMapOf<String, Any>("a" to 1)\n${"    m += m\n    m.putAll(m)\n".repeat(n)}    model.addAllAttributes(m)\n`,
+    ),
+  "a map with many keys passed many times": (n) =>
+    java(
+      `    Map<String, Object> m = new HashMap<>();\n${numbered(n, (i) => `    m.put("k${i}", ${i});\n`)}${"    model.addAllAttributes(m);\n".repeat(n)}`,
+    ),
   "many Kotlin pairs after comments": (n) =>
     kotlin(
       `    model.addAllAttributes(mapOf(${numbered(n, (i) => `/* c */ "a${i}" to ${i}, `)}"z" to 0))\n`,
