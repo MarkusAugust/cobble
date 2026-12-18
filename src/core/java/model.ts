@@ -1101,7 +1101,7 @@ export class JavaModel {
     const pattern = name.replaceAll("$", "\\$")
     // Kotlin: val name: Type = … / val name = expr
     const kt = new RegExp(
-      `\\b(?:val|var)\\s+${pattern}\\s*(?::\\s*([^=\\n]+?))?\\s*=\\s*`,
+      `\\b(?:val|var)\\s+${pattern}\\s*(?::\\s*([^=\\r\\n]+?))?\\s*=\\s*`,
       "u",
     ).exec(masked)
     if (kt) {
@@ -1331,7 +1331,7 @@ const NAME_AT = /[\p{L}_$][\p{L}\p{N}\p{M}_$]*/uy
 /** `Map.entry(` or a statically imported `entry(`. */
 const MAP_ENTRY = /(?:(?:java\.util\.)?Map\s*\.\s*)?entry\s*\(/y
 /** After a local map's name: its initializer, as in `m = …` or `m: Map<String, Any> = …`. */
-const MAP_INIT = /\s*(?::[^=\n]+)?=\s*/y
+const MAP_INIT = /\s*(?::[^=\r\n]+)?=\s*/y
 /** After a local map's name: `["key"] = `, on masked text. */
 const MAP_INDEX = /\s*\[\s*"(_*)"\s*\]\s*=\s*/y
 /** After a local map's name: `.put(`. */
@@ -1463,7 +1463,7 @@ function statementEnd(masked: string, from: number): number {
     else if (ch === ")" || ch === "}" || ch === "]") {
       if (depth === 0) return i
       depth--
-    } else if ((ch === ";" || ch === "\n") && depth === 0) return i
+    } else if ((ch === ";" || ch === "\n" || ch === "\r") && depth === 0) return i
   }
   return masked.length
 }

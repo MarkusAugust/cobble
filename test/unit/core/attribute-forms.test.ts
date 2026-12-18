@@ -306,3 +306,29 @@ describe("global attributes", () => {
     expect(model.allGlobalAttributes().map((a) => `${a.name}:${a.type.raw}`)).toEqual(["a:Integer"])
   })
 })
+
+describe("lone CR line breaks", () => {
+  // A file saved with old Mac line breaks: each statement still ends at its line.
+  const sources: [string, boolean][] = [
+    [
+      'package a\n@Controller\nclass K {\n  @GetMapping("/v") fun v(model: Model): String {\n    val v0: Item = Item()\n    model[ "qa" ] = v0\n    val m = mutableMapOf<String, Any>()\n    m["b"] = v0\n    model.addAllAttributes(m)\n    return "v"\n  }\n}',
+      true,
+    ],
+    [
+      'package a;\n@Controller\nclass C {\n  @GetMapping("/v") String v(Model model) {\n    Item v0 = new Item();\n    model.addAttribute("qa", v0);\n    Map<String, Object> m = new HashMap<>();\n    m.put("b", v0);\n    model.addAllAttributes(m);\n    return "v";\n  }\n}',
+      false,
+    ],
+  ]
+  for (const [source, kotlin] of sources)
+    test(`${kotlin ? "Kotlin" : "Java"}: the same attributes and types as with \\n`, () => {
+      const cr = source.replaceAll("\n", "\r")
+      const parse = kotlin ? parseKotlin : parseJava
+      const typed = (text: string) =>
+        new JavaModel([parse(text, kotlin ? "/K.kt" : "/C.java")])
+          .attributesForView("v")
+          .map((a) => `${a.name}:${a.type.raw}@${a.offset}`)
+      expect(typed(source).map((t) => t.split("@")[0])).toEqual(["qa:Item", "b:Item"])
+      // A \r takes the place of each \n, so the offsets stay the same too.
+      expect(typed(cr)).toEqual(typed(source))
+    })
+})
