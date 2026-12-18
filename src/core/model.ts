@@ -176,6 +176,8 @@ interface Frame {
    * two branches of an `if` is one variable, though neither branch sees the other's.
    */
   slots: Map<string, VariableBinding>
+  /** In a loop's scope: the loop variable and `loop`, which each round puts again. */
+  fresh?: Set<string>
 }
 
 /**
@@ -201,7 +203,12 @@ interface Group {
   loop: Loop
   /** Variable expressions that found nothing on the first round. */
   uses: ast.VariableExpr[]
-  binding?: VariableBinding
+  /**
+   * The variables the uses found and the sets made, which a later set that reaches the loop
+   * makes one with itself. Until then they stay apart: a set in an embed makes a new variable
+   * each round, unless one exists by then.
+   */
+  bindings: VariableBinding[]
   /** Set when folded into another group. */
   into?: Group
 }
@@ -414,12 +421,16 @@ class ScopeWalk {
   }
 
   /**
-   * A new variable, with a binding of its own, except that aliases of one name in one scope are
-   * one variable. `loop` has no place to rename.
+   * A new variable, with a binding of its own, except that aliases, or parameters, of one name in
+   * one scope are one variable. `loop` has no place to rename.
    */
   private introduce(frame: Frame, v: VariableInScope): void {
     const named = v.range && v.kind !== "loop"
-    const shared = v.kind === "import-alias" ? frame.slots.get(v.name) : undefined
+    // Two aliases, or two parameters, of one name in one scope are the same entry of it.
+    const shared =
+      v.kind === "import-alias" || v.kind === "macro-parameter"
+        ? frame.slots.get(v.name)
+        : undefined
     const binding: VariableBinding = shared ? find(shared) : { sites: [] }
     if (named && v.range) {
       binding.sites.push(v.range)
@@ -483,7 +494,8 @@ class ScopeWalk {
       // Found in a scope inside the innermost loop, or the loop's own variable, which each round
       // puts again: the next round finds the same.
       if (!loop || (holder && holder.depth > loop.frame.depth)) return
-      if (v?.kind === "loop-variable" || v?.kind === "loop") return
+      // Also when a set in the body changed it: the next round starts from the new item again.
+      if (holder?.fresh?.has(e.name)) return
       if (v) {
         if (v.binding) this.join(e.name, v.binding)
       } else this.join(e.name, undefined, e)
@@ -520,7 +532,10 @@ class ScopeWalk {
     let loop: Loop | null | undefined = group.loop
     while (loop?.closedInto !== undefined) loop = loop.closedInto
     // Every closed loop on the way now points at the one found, so no chain is walked twice.
-    for (let step: Loop | null | undefined = group.loop; step?.closedInto !== undefined; ) {
+    for (
+      let step: Loop | null | undefined = group.loop;
+      step && step !== loop && step.closedInto !== undefined;
+    ) {
       const next: Loop | null | undefined = step.closedInto
       step.closedInto = loop ?? null
       step = next
@@ -540,12 +555,12 @@ class ScopeWalk {
     }
     let top = groups[groups.length - 1]
     if (!top || this.loopOf(top) !== loop) {
-      top = { loop, uses: [] }
+      top = { loop, uses: [], bindings: [] }
       groups.push(top)
     }
     if (binding) {
-      if (top.binding) this.merge(top.binding, binding)
-      top.binding = find(top.binding ?? binding)
+      const last = top.bindings[top.bindings.length - 1]
+      if (!last || find(last) !== find(binding)) top.bindings.push(binding)
     }
     if (use) {
       if (top.uses.length === 0) loop.open.push(top)
@@ -584,8 +599,10 @@ class ScopeWalk {
       if (!folded) folded = top
       else {
         // `folded` is inside `top`'s loop: keep the outer group, with both groups' uses.
-        if (folded.binding && top.binding) this.merge(folded.binding, top.binding)
-        top.binding = find(top.binding ?? folded.binding ?? binding)
+        if (top.bindings.length < folded.bindings.length)
+          [top.bindings, folded.bindings] = [folded.bindings, top.bindings]
+        top.bindings.push(...folded.bindings)
+        folded.bindings = []
         if (top.uses.length < folded.uses.length) [top.uses, folded.uses] = [folded.uses, top.uses]
         top.uses.push(...folded.uses)
         folded.uses = []
@@ -595,8 +612,8 @@ class ScopeWalk {
       }
     }
     if (!folded) return
-    this.merge(folded.binding ?? binding, binding)
-    folded.binding = find(binding)
+    for (const b of folded.bindings) this.merge(b, binding)
+    folded.bindings = [find(binding)]
     groups.push(folded)
     // Its uses that found nothing are what this set wrote, at the end of the loop it is in now.
     if (folded.uses.length > 0) this.loopOf(folded)?.open.push(folded)
@@ -615,10 +632,7 @@ class ScopeWalk {
       if (!holder || !now || holder.depth > loop.frame.depth) continue
       for (const use of group.uses) this.resolution.variables.set(use, now)
       group.uses = []
-      if (now.binding) {
-        if (group.binding) this.merge(group.binding, now.binding)
-        group.binding = find(now.binding)
-      }
+      if (now.binding) group.bindings.push(now.binding)
     }
     loop.open = []
     const parent = this.loops[this.loops.length - 1]
@@ -724,6 +738,7 @@ class ScopeWalk {
         if (probe && !inBody && !inElse) this.capture()
         const loop = () => {
           const frame = this.push(false)
+          frame.fresh = new Set(node.variable ? ["loop", node.variable.name] : [])
           if (node.variable) {
             // Pebble puts `loop` first, so a loop variable named `loop` hides it.
             this.introduce(frame, {

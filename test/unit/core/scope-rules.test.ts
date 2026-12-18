@@ -997,3 +997,137 @@ describe("cases from the second round of mutation testing", () => {
     )
   })
 })
+
+/** Inputs from the third round of mutation testing, each pinned to what Pebble does. */
+const PINNED_THIRD: [string, string, string, string[]][] = [
+  [
+    "an outer use does not read an inner loop's set",
+    "{% for a in as %}{{ t }}{% for b in bs %}{{ t }}{% set t = 1 %}{% endfor %}{% endfor %}",
+    "t",
+    ["def - refs - none", "def 2 refs 1,2 variable", "def - refs 1,2 variable[declaration]"],
+  ],
+  [
+    "sets in two embeds in a loop stay apart, as each embed's scope is new",
+    '{% for x in z %}{% embed "e" %}{% embed "e" %}{% set a = z %}{% endembed %}{% set a = z %}',
+    "a",
+    ["def - refs 0 variable[declaration]", "def - refs 1 variable[declaration]"],
+  ],
+  [
+    "a use three loops deep reads the outer loop's later set on the next round",
+    "{% for a in as %}{% for b in bs %}{% for c in cs %}{{ t }}{% endfor %}{% endfor %}{% set t = 1 %}{% endfor %}",
+    "t",
+    ["def 1 refs 0,1 variable", "def - refs 0,1 variable[declaration]"],
+  ],
+  [
+    "unclosed loops and a macro: the use reads the set after them on the next round",
+    "{% for b in z %}{% for a in z %}{{ user }}{% for b in z %}{% endfor %}{% for user in z %}{% endfor %}{% for x in z %}{% endfor %}{% endfor %}{% macro m(b) %}{% for b in z %}{% set user = z %}{% endmacro %}{% set user = z %}",
+    "user",
+    [
+      "def 3 refs 0,3 variable",
+      "def - refs 1 variable[declaration]",
+      "def - refs 2 variable[declaration]",
+      "def - refs 0,3 variable[declaration]",
+    ],
+  ],
+  [
+    "an if condition in an inner loop reads the outer else's set on the next round",
+    "{% for b in z %}{% for b in z %}{% if a %}{{ request }}{% endif %}{% else %}{% set a = request %}{% set b = z %}{% endfor %}",
+    "a",
+    ["def 1 refs 0,1 variable", "def - refs 0,1 variable[declaration]"],
+  ],
+  [
+    "a loop variable set in the body stays apart from a set of its name in the else",
+    "{% for user in z %}{% for x in z %}{% set x = z %}{{ x }}{% else %}{% set x = z %}",
+    "x",
+    [
+      "def - refs 0,1,2 variable[declaration]",
+      "def - refs 0,1,2 variable[declaration]",
+      "def 1 refs 0,1,2 variable",
+      "def - refs 3 variable[declaration]",
+    ],
+  ],
+  [
+    "a set in an inner loop and one in its else become one variable",
+    "{% for x in z %}{% for b in z %}{% set a = z %}{% else %}{% set a = z %}",
+    "a",
+    ["def - refs 0,1 variable[declaration]", "def - refs 0,1 variable[declaration]"],
+  ],
+  [
+    "sets in an inner loop and an if of the outer loop are one with the use after",
+    "{% for b in z %}{% if _context %}{% for b in z %}{% set a = z %}{% endfor %}{% if _context %}{% set a = z %}{% endif %}{% else %}{% set b = a %}",
+    "a",
+    [
+      "def - refs 0,1,2 variable[declaration]",
+      "def - refs 0,1,2 variable[declaration]",
+      "def 1 refs 0,1,2 variable",
+    ],
+  ],
+  [
+    "an import in an inner loop, a condition before it and the outer else's set",
+    '{% for b in z %}{% for b in z %}{% if a %}{% import "f" as a %}{% endif %}{% else %}{% set a = z %}',
+    "a",
+    [
+      "def 1 refs 0,1,2 variable[readonly]",
+      "def - refs - variable[declaration,readonly]",
+      "def - refs 0,1,2 variable[declaration]",
+    ],
+  ],
+  [
+    "two parameters of one name are one variable, as Pebble puts both in one entry",
+    "{% macro m(a, a) %}{{ a }}{% endmacro %}",
+    "a",
+    [
+      "def - refs 0,1,2 parameter[declaration]",
+      "def - refs 0,1,2 parameter[declaration]",
+      "def 1 refs 0,1,2 parameter",
+    ],
+  ],
+]
+
+describe("cases from the third round of mutation testing", () => {
+  for (const [title, text, name, expected] of PINNED_THIRD)
+    test(title, () => expect(occurrences(text, name)).toEqual(expected))
+
+  const at = (text: string, offset: number, name: string) => {
+    const analysis = analyze(text)
+    return scopeAt(analysis.ast, analysis.model, offset).variables.find((v) => v.name === name)
+      ?.range?.start
+  }
+
+  test("before a set in a loop body, the next round's value is the last set's", () => {
+    const text = "{% for x in xs %}{% set a = 1 %}{% set a = 2 %}{% endfor %}"
+    expect(at(text, text.indexOf("{% set a = 1"), "a")).toBe(starts(text, "a")[1])
+  })
+
+  test("before an if in a loop body, the next round sees the if's set", () => {
+    const text =
+      "{% for x in xs %}{% if c %}{% set a = 1 %}{% else %}{{ 1 }}{{ 1 }}{{ 1 }}{% endif %}{% endfor %}"
+    expect(at(text, text.indexOf("{% if"), "a")).toBe(starts(text, "a")[0])
+  })
+
+  test("a use from loops that have closed belongs to the loop around them", () => {
+    // The import is in a later inner loop, whose scope the use never sees: it stays apart.
+    const text =
+      '{% for a in as %}{% set t = 0 %}{% for b in bs %}{% for c in cs %}{{ t }}{% endfor %}{% endfor %}{% for d in ds %}{% import "f" as t %}{% endfor %}{% endfor %}'
+    expect(occurrences(text, "t")).toEqual([
+      "def - refs 0,1 variable[declaration]",
+      "def 0 refs 0,1 variable",
+      "def - refs - variable[declaration,readonly]",
+    ])
+  })
+
+  test("a use three loops deep resolves without hanging", () => {
+    // Run apart, so that a walk that never ends fails within the time limit instead of hanging.
+    const text =
+      "{% for a in as %}{% for b in bs %}{% for c in cs %}{{ t }}{% endfor %}{% endfor %}{% set t = 1 %}{% endfor %}"
+    const core = new URL("../../../src/core/index.ts", import.meta.url).pathname
+    const script = `import { analyze, resolveVariables } from ${JSON.stringify(core)}
+const a = analyze(${JSON.stringify(text)})
+const r = resolveVariables(a.ast, a.model)
+console.log([...r.variables.entries()].map(([e, v]) => e.range.start + ":" + v.range?.start).join(" "))`
+    const run = Bun.spawnSync({ cmd: [process.execPath, "-e", script], timeout: 5000 })
+    expect(run.exitCode).toBe(0)
+    const use = starts(text, "t")
+    expect(run.stdout.toString().trim()).toBe(`${use[0]}:${use[1]}`)
+  })
+})
