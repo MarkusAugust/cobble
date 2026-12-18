@@ -100,6 +100,8 @@ picks up changed custom tags and new workspace folders straight away.
   isn't written, such as a raw `List`, is left out, since only its value tells Spring the name.
 - `@ModelAttribute(name = "signup")` names the attribute `signup`, as Spring reads it, instead of
   naming it after the type.
+- In a Kotlin file with lone `\r` line breaks, an attribute set from a variable, as in
+  `model["qa"] = v0`, gets the variable's type instead of `Object`.
 - The type of a local variable whose name holds a `$`, such as `u$1`, is found.
 - A method that adds thousands of attributes, or passes one map many times, and a view rendered
   by thousands of controllers, are read in time that grows in proportion to their number, as
