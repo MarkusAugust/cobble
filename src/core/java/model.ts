@@ -416,7 +416,9 @@ export class JavaModel {
           className: cls.name,
           methodName: m.name,
           filePath: cls.filePath,
-          offset: m.nameOffset,
+          // A name given in the annotation leads to its quotes, like every other key.
+          offset:
+            modelAttr.value === undefined ? m.nameOffset : (modelAttr.valueOffset ?? m.nameOffset),
           global: isAdvice,
         }
         if (isAdvice) this.globalAttributes.push(attr)
@@ -948,7 +950,7 @@ export class JavaModel {
           className: cls.name,
           methodName: method.name,
           filePath: cls.filePath,
-          offset: p.nameOffset,
+          offset: ann?.value === undefined ? p.nameOffset : (ann.valueOffset ?? p.nameOffset),
           global: false,
         })
     }

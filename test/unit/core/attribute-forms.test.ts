@@ -10,8 +10,6 @@ interface Case {
   source: string
   /** Attributes per view; a view missing here must not be found. */
   views: Record<string, string[]>
-  /** `@ModelAttribute` parameters, which point at the parameter instead of a key. */
-  params?: string[]
 }
 
 const javaClass = (body: string) => `package a;\nclass C {\n${body}\n}`
@@ -247,7 +245,6 @@ const KOTLIN: Case[] = [
     source:
       'package a\n@Controller\nclass K {\n  @GetMapping("/a") fun a(model: Model, @ModelAttribute("form") form: Form): String {\n    val m = mutableMapOf("a" to 1)\n    m += m\n    m.putAll(m)\n    model.addAllAttributes(m + m + mapOf("a" to "s"))\n    model.addAttribute("form", 1)\n    call.respondTemplate("v", m + m)\n    call.respondTemplate("v", m)\n    return "a"\n  }\n}',
     views: { v: ["a:Integer"], a: ["form:Form", "a:Integer"] },
-    params: ["form"],
   },
   {
     name: "buildMap with put and this[…] =, in Spring and in Ktor",
@@ -279,7 +276,7 @@ const KOTLIN: Case[] = [
   },
 ]
 
-function check({ source, views, params = [] }: Case, kotlin: boolean) {
+function check({ source, views }: Case, kotlin: boolean) {
   const file = kotlin ? parseKotlin(source, "/K.kt") : parseJava(source, "/C.java")
   const model = new JavaModel([file])
   for (const view of model.viewNames()) expect(Object.keys(views)).toContain(view)
@@ -288,7 +285,7 @@ function check({ source, views, params = [] }: Case, kotlin: boolean) {
     expect(
       attributes.map((a, i) => (expected[i]?.includes(":") ? `${a.name}:${a.type.raw}` : a.name)),
     ).toEqual(expected)
-    for (const a of attributes.filter((a) => !params.includes(a.name)))
+    for (const a of attributes)
       expect(source.slice(a.offset - 1, a.offset + a.name.length + 1)).toBe(`"${a.name}"`)
   }
 }

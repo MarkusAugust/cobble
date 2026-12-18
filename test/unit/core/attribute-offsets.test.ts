@@ -42,10 +42,44 @@ describe("attribute offsets point at the attribute's key", () => {
     expect(at(javaModel, java, "f")).toEqual({ page: '"page"' })
   })
 
-  test("Java: a @ModelAttribute parameter points at the parameter's name", () => {
-    const [signup] = javaModel.attributesForView("e")
-    expect(signup.name).toBe("signup")
-    expect(java.slice(signup.offset - 1, signup.offset + 6)).toBe(" form) ")
+  test("Java: a name given in @ModelAttribute points inside its quotes", () => {
+    expect(at(javaModel, java, "e")).toEqual({ signup: '"signup"' })
+  })
+
+  test("a name Spring derives points at the method or parameter it comes from", () => {
+    const java = [
+      "package a;",
+      "@Controller",
+      "class C {",
+      "  @ModelAttribute public List<Category> categoryNav() { return null; }",
+      '  @ModelAttribute("categories") public List<Category> categories() { return null; }',
+      '  @GetMapping("/e") String e(@ModelAttribute Form form) { return "e"; }',
+      "}",
+    ].join("\n")
+    const model = new JavaModel([parseJava(java, "/C.java")])
+    const where = (text: string, m: JavaModel, view: string) =>
+      Object.fromEntries(
+        m.attributesForView(view).map((a) => [a.name, text.slice(a.offset - 1, a.offset + 8)]),
+      )
+    expect(where(java, model, "e")).toEqual({
+      categoryList: " category",
+      categories: '"categori',
+      form: " form) { ",
+    })
+    const kotlin = [
+      "package a",
+      "@Controller",
+      "class K {",
+      "  @ModelAttribute fun library(): Branch = Branch()",
+      '  @ModelAttribute(name = "librarian") fun librarian(): Member = Member()',
+      '  @GetMapping("/c") fun c(@ModelAttribute form: SignupForm) = "kc"',
+      "}",
+    ].join("\n")
+    expect(where(kotlin, new JavaModel([parseKotlin(kotlin, "/K.kt")]), "kc")).toEqual({
+      branch: " library(",
+      librarian: '"libraria',
+      signupForm: " form: Si",
+    })
   })
 
   test("Java: a record component points at its own name", () => {
@@ -99,22 +133,21 @@ describe("attribute offsets point at the attribute's key", () => {
 
   test("Kotlin: a backticked parameter name points inside the backticks", () => {
     const text =
-      'package a\n@Controller\nclass K {\n  @GetMapping("/c") fun c(@ModelAttribute("signup") `form`: SignupForm) = "kc"\n}'
-    const [signup] = new JavaModel([parseKotlin(text, "/K.kt")]).attributesForView("kc")
-    expect(text.slice(signup.offset - 1, signup.offset + 5)).toBe("`form`")
+      'package a\n@Controller\nclass K {\n  @GetMapping("/c") fun c(@ModelAttribute `form`: SignupForm) = "kc"\n}'
+    const [form] = new JavaModel([parseKotlin(text, "/K.kt")]).attributesForView("kc")
+    expect(form.name).toBe("signupForm")
+    expect(text.slice(form.offset - 1, form.offset + 5)).toBe("`form`")
   })
 
   test("Java: a parameter without a name, while it is typed, points at its start", () => {
     const text =
-      'package a;\n@Controller\nclass C {\n  @GetMapping("/e") String e(@ModelAttribute("signup") Form) { return "e"; }\n}'
-    const [signup] = new JavaModel([parseJava(text, "/C.java")]).attributesForView("e")
-    expect(text.startsWith('@ModelAttribute("signup") Form)', signup.offset)).toBe(true)
+      'package a;\n@Controller\nclass C {\n  @GetMapping("/e") String e(@ModelAttribute Form) { return "e"; }\n}'
+    const [form] = new JavaModel([parseJava(text, "/C.java")]).attributesForView("e")
+    expect(text.startsWith("@ModelAttribute Form)", form.offset)).toBe(true)
   })
 
-  test("Kotlin: a @ModelAttribute parameter points at the parameter's name", () => {
-    const [signup] = kotlinModel.attributesForView("kc")
-    expect(signup.name).toBe("signup")
-    expect(kotlin.slice(signup.offset - 1, signup.offset + 6)).toBe(" form: ")
+  test("Kotlin: a name given in @ModelAttribute points inside its quotes", () => {
+    expect(at(kotlinModel, kotlin, "kc")).toEqual({ signup: '"signup"' })
   })
 
   test("Kotlin: Ktor's PebbleContent and respondTemplate", () => {
@@ -145,9 +178,7 @@ describe("attribute offsets point at the attribute's key", () => {
       y: '"y"',
       z: '"z"',
     })
-    const [signup] = model.attributesForView("b")
-    expect(signup.name).toBe("signup")
-    expect(text.slice(signup.offset - 1, signup.offset + 6)).toBe(" form) ")
+    expect(at(model, text, "b")).toEqual({ signup: '"signup"' })
   })
 
   test("Kotlin: keys after comments, in addAllAttributes and Ktor's named arguments", () => {

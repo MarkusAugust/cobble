@@ -299,7 +299,7 @@ class KotlinParser {
     const name = qualified.split(".").pop() ?? qualified
     let end = this.tokens[Math.max(0, this.i - 1)].end
     if (this.isPunct("<")) this.i = this.afterAngle(this.i)
-    let value: string | undefined
+    let value: { text: string; offset: number } | undefined
     if (this.isPunct("(") && !(this.peek() as KotlinToken).nl) {
       const open = this.i
       const close = this.match[open]
@@ -307,15 +307,21 @@ class KotlinParser {
       this.i = this.after(open)
       end = this.tokens[Math.min(close, this.tokens.length - 1)].end
     }
-    return { name, value, raw: this.text.slice(from.start, end) }
+    const raw = this.text.slice(from.start, end)
+    return value ? { name, value: value.text, valueOffset: value.offset, raw } : { name, raw }
   }
 
   /** The first string argument, or the one given to `value =` or an alias (also inside `[…]`). */
-  private annotationValue(annotation: string, from: number, to: number): string | undefined {
-    const stringAt = (k: number): string | undefined => {
+  private annotationValue(
+    annotation: string,
+    from: number,
+    to: number,
+  ): { text: string; offset: number } | undefined {
+    const stringAt = (k: number) => {
       let t = this.tokens[k]
       if (t?.kind === "punct" && t.value === "[") t = this.tokens[++k]
-      return t?.kind === "string" && k < to ? unquote(t.value) : undefined
+      if (t?.kind !== "string" || k >= to) return undefined
+      return { text: unquote(t.value), offset: t.start + (t.value.startsWith('"""') ? 3 : 1) }
     }
     const first = stringAt(from)
     if (first !== undefined) return first

@@ -18,6 +18,8 @@ export interface JavaAnnotation {
   name: string
   /** The `value` attribute or first string literal argument, when present. */
   value?: string
+  /** Offset in the file of `value`'s first character, inside its quotes, when it has one. */
+  valueOffset?: number
   raw: string
 }
 
@@ -526,7 +528,7 @@ class DeclarationParser {
     const qualified = this.qualifiedName()
     const name = qualified.split(".").pop() ?? qualified
     let end = this.tokens[this.i - 1].end
-    let value: string | undefined
+    let value: { text: string; offset: number } | undefined
     if (this.isPunct("(")) {
       const open = this.i
       const close = this.match[open]
@@ -534,15 +536,21 @@ class DeclarationParser {
       this.i = this.after(open)
       end = this.tokens[Math.min(close, this.tokens.length - 1)].end
     }
-    return { name, value, raw: this.text.slice(at.start, end) }
+    const raw = this.text.slice(at.start, end)
+    return value ? { name, value: value.text, valueOffset: value.offset, raw } : { name, raw }
   }
 
   /** The first string argument, or the one given to `value =` or an alias (also inside `{…}`). */
-  private annotationValue(annotation: string, from: number, to: number): string | undefined {
-    const stringAt = (k: number): string | undefined => {
+  private annotationValue(
+    annotation: string,
+    from: number,
+    to: number,
+  ): { text: string; offset: number } | undefined {
+    const stringAt = (k: number) => {
       let t = this.tokens[k]
       if (t?.kind === "punct" && t.value === "{") t = this.tokens[k + 1]
-      return t?.kind === "string" && k < to ? this.unquote(t) : undefined
+      if (t?.kind !== "string" || k >= to) return undefined
+      return { text: this.unquote(t), offset: t.start + (t.value.startsWith('"""') ? 3 : 1) }
     }
     const first = stringAt(from)
     if (first !== undefined) return first
