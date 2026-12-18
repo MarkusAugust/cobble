@@ -311,6 +311,13 @@ export function parseAnnotations(text: string, original = text): JavaAnnotation[
   return out
 }
 
+/**
+ * Whether the named argument `name` of `annotation` gives its value. Spring's `path` is an alias
+ * for `value`, and so is `name` on `@ModelAttribute`; on a mapping, `name` names the mapping.
+ */
+export const isValueAlias = (annotation: string, name: string): boolean =>
+  name === "value" || name === "path" || (name === "name" && annotation === "ModelAttribute")
+
 const MODIFIERS = new Set([
   "public",
   "private",
@@ -523,15 +530,15 @@ class DeclarationParser {
     if (this.isPunct("(")) {
       const open = this.i
       const close = this.match[open]
-      value = this.annotationValue(open + 1, Math.min(close, this.limit))
+      value = this.annotationValue(name, open + 1, Math.min(close, this.limit))
       this.i = this.after(open)
       end = this.tokens[Math.min(close, this.tokens.length - 1)].end
     }
     return { name, value, raw: this.text.slice(at.start, end) }
   }
 
-  /** The first string argument, or the string given to `value =` (also inside `{…}`). */
-  private annotationValue(from: number, to: number): string | undefined {
+  /** The first string argument, or the one given to `value =` or an alias (also inside `{…}`). */
+  private annotationValue(annotation: string, from: number, to: number): string | undefined {
     const stringAt = (k: number): string | undefined => {
       let t = this.tokens[k]
       if (t?.kind === "punct" && t.value === "{") t = this.tokens[k + 1]
@@ -548,8 +555,7 @@ class DeclarationParser {
       const next = this.tokens[k + 1]
       if (
         t.kind === "ident" &&
-        // Spring's `path` is an alias for `value`.
-        (t.value === "value" || t.value === "path") &&
+        isValueAlias(annotation, t.value) &&
         next?.kind === "punct" &&
         next.value === "="
       ) {

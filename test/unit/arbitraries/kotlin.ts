@@ -214,7 +214,8 @@ const annotationName = fc.oneof(
     .map((n) => ({ src: n, name: n.split(".").pop() as string })),
 )
 
-const annotationArgs: fc.Arbitrary<{ src: string; value?: string }> = fc.oneof(
+/** `alias` is the string given to `name =`, which only `@ModelAttribute` takes for its value. */
+const annotationArgs: fc.Arbitrary<{ src: string; value?: string; alias?: string }> = fc.oneof(
   fc.constant({ src: "" }),
   fc.constant({ src: "()" }),
   stringLiteral.map((s) => ({ src: `(${s.src})`, value: s.value })),
@@ -230,17 +231,24 @@ const annotationArgs: fc.Arbitrary<{ src: string; value?: string }> = fc.oneof(
     src: `(method = [RequestMethod.GET], value = [${s.src}])`,
     value: s.value,
   })),
+  stringLiteral.map((s) => ({ src: `(name = ${s.src})`, alias: s.value })),
+  stringLiteral.map((s) => ({ src: `(binding = false, name = ${s.src})`, alias: s.value })),
   fc.constant({ src: "(min = 1, max = 2)" }),
   fc.constant({ src: '(value = PATH + "/x")' }),
   fc.constant({ src: "(Constants.PATH)" }),
   fc.constant({ src: '(x = Inner("y"), z = [Inner(), Inner("w")])' }),
 )
 
+const annotationModel = (name: string, a: { value?: string; alias?: string }) => {
+  const value = a.value ?? (name === "ModelAttribute" ? a.alias : undefined)
+  return value === undefined ? { name } : { name, value }
+}
+
 const annotation: fc.Arbitrary<Gen<ExpectedAnnotation>> = fc
   .tuple(fc.constantFrom("", "", "field:", "get:", "param:"), annotationName, annotationArgs)
   .map(([target, n, a]) => ({
     src: `@${target}${n.src}${a.src}`,
-    model: a.value === undefined ? { name: n.name } : { name: n.name, value: a.value },
+    model: annotationModel(n.name, a),
   }))
 
 const annotations = fc

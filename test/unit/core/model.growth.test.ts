@@ -1,0 +1,82 @@
+import { describe, expect, test } from "bun:test"
+import { JavaModel, parseJava, parseKotlin } from "../../../src/core"
+
+/** As in parser.growth.test.ts: 10 times the input may take at most 30 times as long. */
+const MAX_RATIO = 30
+
+const java = (body: string) =>
+  `package a;\n@Controller\nclass C {\n  @GetMapping("/a") String a(Model model) {\n${body}    return "a";\n  }\n}`
+const kotlin = (body: string) =>
+  `package a\n@Controller\nclass K {\n  @GetMapping("/a") fun a(model: Model): String {\n${body}    return "a"\n  }\n}`
+const numbered = (n: number, line: (i: number) => string) =>
+  Array.from({ length: n }, (_, i) => line(i)).join("")
+
+/** Shapes that make the model find attributes in a loop: each must stay linear. */
+const SHAPES: Record<string, (n: number) => string> = {
+  "many addAttribute calls": (n) =>
+    java(numbered(n, (i) => `    model.addAttribute("a${i}", 1);\n`)),
+  "many addAllAttributes calls": (n) =>
+    java(numbered(n, (i) => `    model.addAllAttributes(Map.of("a${i}", 1, "b${i}", "x"));\n`)),
+  "one local map passed many times": (n) =>
+    java(
+      `    Map<String, Object> m = Map.of("k", 1);\n${"    model.addAllAttributes(m);\n".repeat(n)}`,
+    ),
+  "many local maps passed once each": (n) =>
+    java(
+      numbered(
+        n,
+        (i) =>
+          `    Map<String, Object> m${i} = Map.of("k${i}", 1);\n    model.mergeAttributes(m${i});\n`,
+      ),
+    ),
+  "many puts to one map": (n) =>
+    java(
+      `    Map<String, Object> m = new HashMap<>();\n${'    m.put("k", 1);\n'.repeat(n)}    model.addAllAttributes(m);\n`,
+    ),
+  "many comments before a key": (n) =>
+    java(`    model.addAttribute(${"/* c */ // d\n".repeat(n)}"k", 1);\n`),
+  "many entries in one Map.of": (n) =>
+    java(
+      `    model.addAllAttributes(Map.<String, Object>of(${numbered(n, (i) => `"a${i}", ${i}, `)}"z", 0));\n`,
+    ),
+  "many entries in one Map.ofEntries": (n) =>
+    java(
+      `    model.addAllAttributes(Map.ofEntries(${numbered(n, (i) => `entry("a${i}", ${i}), `)}entry("z", 0)));\n`,
+    ),
+  "many comparisons in arguments": (n) =>
+    java(`    model.addAllAttributes(Map.of("k", ${"a < b < ".repeat(n)}c));\n`),
+  "many unclosed angles in arguments": (n) =>
+    java(`    model.addAllAttributes(Map.of("k", ${"a<b, ".repeat(n)}c));\n`),
+  "many handlers with a map each": (n) =>
+    `package a;\n@Controller\nclass C {\n${numbered(n, (i) => `  @GetMapping("/${i}") ModelAndView h${i}() { return new ModelAndView("v${i}", Map.of("k", ${i})); }\n`)}}`,
+  "many Kotlin pairs after comments": (n) =>
+    kotlin(
+      `    model.addAllAttributes(mapOf(${numbered(n, (i) => `/* c */ "a${i}" to ${i}, `)}"z" to 0))\n`,
+    ),
+}
+
+function fastest(text: string): number {
+  const parse = text.includes("fun ") ? parseKotlin : parseJava
+  let best = Number.POSITIVE_INFINITY
+  for (let i = 0; i < 3; i++) {
+    const started = performance.now()
+    new JavaModel([parse(text, text.includes("fun ") ? "/K.kt" : "/C.java")])
+    best = Math.min(best, performance.now() - started)
+  }
+  return best
+}
+
+function baseSize(build: (n: number) => string): number {
+  let n = 100
+  while (n < 100_000 && fastest(build(n)) < 2) n *= 2
+  return n
+}
+
+describe("model attribute search time growth", () => {
+  for (const [shape, build] of Object.entries(SHAPES)) {
+    test(`${shape}: 10 times the input takes at most ${MAX_RATIO} times as long`, () => {
+      const n = baseSize(build)
+      expect(fastest(build(n * 10)) / fastest(build(n))).toBeLessThan(MAX_RATIO)
+    })
+  }
+})

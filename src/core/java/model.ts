@@ -6,7 +6,6 @@ import {
   maskJava,
   parseType,
   splitTopLevel,
-  splitTopLevelWithOffsets,
   stringLiterals,
 } from "./parser"
 
@@ -109,9 +108,28 @@ export class JavaModel {
   /** Methods from Kotlin files, whose strings may hold `${…}` templates. */
   private readonly kotlinMethods = new Set<JavaMethod>()
 
+  /** The class declaring each method. */
+  private readonly owners = new Map<JavaMethod, JavaClass>()
+  /** Method bodies as the attribute search reads them, each worked out once. */
+  private readonly bodies = new Map<JavaMethod, Body>()
+
+  private body(method: JavaMethod): Body {
+    let body = this.bodies.get(method)
+    if (!body) {
+      const masked = maskJava(method.body, { kotlin: this.kotlinMethods.has(method) })
+      // Masking turns comments into spaces and leaves everything else but string contents.
+      let code = ""
+      for (let i = 0; i < masked.length; i++)
+        code += masked[i] === " " && method.body[i] !== " " ? " " : method.body[i]
+      body = { masked, code, maps: new Map() }
+      this.bodies.set(method, body)
+    }
+    return body
+  }
+
   /** A method body with comments and string contents masked, as its language reads them. */
   private mask(method: JavaMethod): string {
-    return maskJava(method.body, { kotlin: this.kotlinMethods.has(method) })
+    return this.body(method).masked
   }
 
   constructor(files: JavaFile[]) {
@@ -127,6 +145,7 @@ export class JavaModel {
         list.push(c)
         this.classes.set(c.name, list)
         this.byFqn.set(c.fqn, c)
+        for (const m of c.methods) if (!this.owners.has(m)) this.owners.set(m, c)
       }
     }
     for (const f of files) {
@@ -291,6 +310,8 @@ export class JavaModel {
       (a) => a.name === "RestController" || a.name === "ResponseBody",
     )
     const classLevelModel: TemplateAttribute[] = []
+    /** Names already listed for each view this class renders. */
+    const viewNames = new Map<string, Set<string>>()
     for (const m of cls.methods) {
       const modelAttr = m.annotations.find((a) => a.name === "ModelAttribute")
       if (
@@ -360,7 +381,16 @@ export class JavaModel {
       }
       for (const [view, attributes] of perView) {
         const list = this.viewAttributes.get(view) ?? []
-        for (const a of attributes) if (!list.some((x) => x.name === a.name)) list.push(a)
+        let names = viewNames.get(view)
+        if (!names) {
+          names = new Set(list.map((a) => a.name))
+          viewNames.set(view, names)
+        }
+        for (const a of attributes) {
+          if (names.has(a.name)) continue
+          names.add(a.name)
+          list.push(a)
+        }
         this.viewAttributes.set(view, list)
       }
     }
@@ -374,8 +404,8 @@ export class JavaModel {
   private renderCallsOf(
     method: JavaMethod,
   ): { view: string; attributes: { name: string; type: JavaType; offset: number }[] }[] {
-    const body = method.body
-    const masked = this.mask(method)
+    const { masked, code } = this.body(method)
+    const kotlin = this.kotlinMethods.has(method)
     const calls: {
       view: string
       attributes: { name: string; type: JavaType; offset: number }[]
@@ -386,27 +416,38 @@ export class JavaModel {
       const argsStart = m.index + m[0].length
       const argsEnd = closingParen(masked, argsStart - 1)
       if (argsEnd === -1) continue
-      const args = splitTopLevelWithOffsets(body.slice(argsStart, argsEnd))
-      const nameLit = args[0] ? /^"([^"]*)"$/.exec(args[0].text) : null
+      const args = splitArgs(masked, argsStart, argsEnd)
+      // Ktor's are Kotlin functions, which may name their arguments: `template = "x"`.
+      const byName = new Map<string, Arg>()
+      args.forEach((arg, i) => {
+        const named = kotlin
+          ? /^([\p{L}_][\p{L}\p{N}_]*)\s*=(?!=)\s*/u.exec(masked.slice(arg.start, arg.end))
+          : null
+        if (named) byName.set(named[1], { start: arg.start + named[0].length, end: arg.end })
+        else if (i < 2) byName.set(i === 0 ? "template" : "model", arg)
+      })
+      const template = byName.get("template")
+      const name = template && stringAt(code, template)
       if (m[1] === "getTemplate") {
-        if (nameLit) pendingTemplate = nameLit[1]
+        if (name !== undefined) pendingTemplate = name
         continue
       }
       let view: string | undefined
-      let mapArg: { text: string; offset: number } | undefined
+      let mapArg: Arg | undefined
       if (m[1] === "evaluate") {
         view = pendingTemplate
         mapArg = args[1]
       } else {
-        if (!nameLit) continue
-        view = nameLit[1]
-        mapArg = args[1]
+        if (name === undefined) continue
+        view = name
+        mapArg = byName.get("model")
       }
       if (!view) continue
       const attributes = mapArg
-        ? this.mapEntries(mapArg.text, method, argsStart + mapArg.offset).map(
-            ({ at, ...entry }) => ({ ...entry, offset: method.bodyOffset + at }),
-          )
+        ? this.mapEntries(method, mapArg.start, mapArg.end).map(({ at, ...entry }) => ({
+            ...entry,
+            offset: method.bodyOffset + at,
+          }))
         : []
       calls.push({ view, attributes })
     }
@@ -415,97 +456,111 @@ export class JavaModel {
 
   /**
    * Entries of an inline map literal, or of a local map variable initialised and mutated in the
-   * method. `base` is where `expr` starts in the method body; each entry's `at` is where its key
-   * starts there, inside the quotes.
+   * method, for the expression between `start` and `end` in the method body. Each entry's `at` is
+   * where its key starts there, inside the quotes.
    */
-  private mapEntries(
-    expr: string,
-    method: JavaMethod,
-    base: number,
-    depth = 0,
-  ): { name: string; type: JavaType; at: number }[] {
+  private mapEntries(method: JavaMethod, start: number, end: number, depth = 0): MapEntry[] {
     if (depth > 3) return []
     const cls = this.ownerOf(method)
-    const e = expr.trim()
-    const start = base + expr.length - expr.trimStart().length
-    const out: { name: string; type: JavaType; at: number }[] = []
-    const inner =
-      /^(?:mapOf|mutableMapOf|hashMapOf|linkedMapOf|Map\.of|model)\s*(?:<[^>]*>)?\s*\(([\s\S]*)\)$/.exec(
-        e,
-      )
-    if (inner) {
+    const body = this.body(method)
+    const { masked, code } = body
+    const arg = trimArg(masked, { start, end })
+    if (arg.start >= arg.end) return []
+    const out: MapEntry[] = []
+    const typeOf = (value: Arg) => this.typeAt(code, value, cls, method)
+    const keyAt = (key: Arg) => stringAt(code, key)
+    const push = (key: Arg, value: Arg) => {
+      const name = keyAt(key)
+      if (name !== undefined) out.push({ name, type: typeOf(value), at: key.start + 1 })
+    }
+    MAP_FACTORY.lastIndex = arg.start
+    const factory = MAP_FACTORY.exec(masked)
+    if (factory) {
+      const open = arg.start + factory[0].length - 1
       // The literal ends with the `)` that closes the arguments.
-      const argsAt = start + e.length - 1 - inner[1].length
-      const parts = splitTopLevelWithOffsets(inner[1])
-      if (parts.some((p) => /\bto\b/.test(p.text))) {
+      if (closingParen(masked, open) !== arg.end - 1) return []
+      const parts = splitArgs(masked, open + 1, arg.end - 1)
+      if (factory[1] === "ofEntries") {
         for (const p of parts) {
-          const pair = /^"([^"]*)"\s+to\s+([\s\S]+)$/.exec(p.text)
-          if (pair)
-            out.push({
-              name: pair[1],
-              type: this.inferType(pair[2], cls, method) ?? parseType("Object"),
-              at: argsAt + p.offset + 1,
-            })
+          MAP_ENTRY.lastIndex = p.start
+          const entry = MAP_ENTRY.exec(masked)
+          if (!entry) continue
+          const entryOpen = p.start + entry[0].length - 1
+          if (closingParen(masked, entryOpen) !== p.end - 1) continue
+          const [key, value, ...rest] = splitArgs(masked, entryOpen + 1, p.end - 1)
+          if (value && rest.length === 0) push(key, value)
+        }
+      } else if (parts.some((p) => /\bto\b/.test(masked.slice(p.start, p.end)))) {
+        for (const p of parts) {
+          const pair = /^("[^"]*")(\s+to\s+)[\s\S]/.exec(code.slice(p.start, p.end))
+          if (pair) {
+            const keyEnd = p.start + pair[1].length
+            push({ start: p.start, end: keyEnd }, { start: keyEnd + pair[2].length, end: p.end })
+          }
         }
       } else {
-        for (let i = 0; i + 1 < parts.length; i += 2) {
-          const key = /^"([^"]*)"$/.exec(parts[i].text)
-          if (key)
-            out.push({
-              name: key[1],
-              type: this.inferType(parts[i + 1].text, cls, method) ?? parseType("Object"),
-              at: argsAt + parts[i].offset + 1,
-            })
-        }
+        for (let i = 0; i + 1 < parts.length; i += 2) push(parts[i], parts[i + 1])
       }
       return out
     }
-    if (/^[\p{L}_$][\p{L}\p{N}\p{M}_$]*$/u.test(e)) {
-      const masked = this.mask(method)
-      const init = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_$])${e}\\s*(?::[^=\\n]+)?=\\s*`, "u").exec(
-        masked,
-      )
-      if (init) {
-        const from = init.index + init[0].length
-        const end = statementEnd(masked, from)
-        out.push(...this.mapEntries(method.body.slice(from, end), method, from, depth + 1))
+    const name = masked.slice(arg.start, arg.end)
+    if (!/^[\p{L}_$][\p{L}\p{N}\p{M}_$]*$/u.test(name)) return out
+    const key = `${depth}:${name}`
+    const known = body.maps.get(key)
+    if (known) return known
+    // Each place the name is used is looked at once per name, so many maps stay linear.
+    const inits: MapEntry[] = []
+    const indexed: MapEntry[] = []
+    const puts: MapEntry[] = []
+    let initialised = false
+    for (const at of namesOf(body).get(name) ?? []) {
+      const after = at + name.length
+      if (!initialised) {
+        MAP_INIT.lastIndex = after
+        const init = MAP_INIT.exec(masked)
+        if (init) {
+          initialised = true
+          const from = after + init[0].length
+          inits.push(...this.mapEntries(method, from, statementEnd(masked, from), depth + 1))
+          continue
+        }
       }
-      for (const m of masked.matchAll(
-        new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_$])${e}\\s*\\[\\s*"(_*)"\\s*\\]\\s*=\\s*`, "gu"),
-      )) {
-        const q = m.index + m[0].indexOf('"') + 1
-        const name = method.body.slice(q, q + m[1].length)
-        const end = statementEnd(masked, m.index + m[0].length)
-        out.push({
-          name,
-          type:
-            this.inferType(method.body.slice(m.index + m[0].length, end), cls, method) ??
-            parseType("Object"),
+      MAP_INDEX.lastIndex = after
+      const index = MAP_INDEX.exec(masked)
+      if (index) {
+        const q = after + index[0].indexOf('"') + 1
+        const from = after + index[0].length
+        indexed.push({
+          name: method.body.slice(q, q + index[1].length),
+          type: typeOf({ start: from, end: statementEnd(masked, from) }),
           at: q,
         })
+        continue
       }
-      for (const m of masked.matchAll(
-        new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_$])${e}\\.put\\s*\\(`, "gu"),
-      )) {
-        const argsStart = m.index + m[0].length
+      MAP_PUT.lastIndex = after
+      const put = MAP_PUT.exec(masked)
+      if (put) {
+        const argsStart = after + put[0].length
         const argsEnd = closingParen(masked, argsStart - 1)
         if (argsEnd === -1) continue
-        const args = splitTopLevelWithOffsets(method.body.slice(argsStart, argsEnd))
-        const key = args[0] ? /^"([^"]*)"$/.exec(args[0].text) : null
-        if (key && args[1])
-          out.push({
-            name: key[1],
-            type: this.inferType(args[1].text, cls, method) ?? parseType("Object"),
-            at: argsStart + args[0].offset + 1,
-          })
+        const [k, v] = splitArgs(masked, argsStart, argsEnd)
+        const name = k ? keyAt(k) : undefined
+        if (name !== undefined && v) puts.push({ name, type: typeOf(v), at: k.start + 1 })
       }
     }
-    return out
+    const entries = [...inits, ...indexed, ...puts]
+    body.maps.set(key, entries)
+    return entries
+  }
+
+  /** The type of the expression at `arg` in a method body, or `Object`. */
+  private typeAt(code: string, arg: Arg, cls: JavaClass, method: JavaMethod): JavaType {
+    return this.inferType(code.slice(arg.start, arg.end), cls, method) ?? parseType("Object")
   }
 
   private ownerOf(method: JavaMethod): JavaClass {
-    for (const list of this.classes.values())
-      for (const c of list) if (c.methods.includes(method)) return c
+    const owner = this.owners.get(method)
+    if (owner) return owner
     return {
       name: "",
       fqn: "",
@@ -541,8 +596,18 @@ export class JavaModel {
 
   private attributesOf(cls: JavaClass, method: JavaMethod): TemplateAttribute[] {
     const out: TemplateAttribute[] = []
-    const body = method.body
-    const masked = this.mask(method)
+    const { masked, code } = this.body(method)
+    const attribute = (entry: MapEntry): TemplateAttribute => ({
+      name: entry.name,
+      type: entry.type,
+      className: cls.name,
+      methodName: method.name,
+      filePath: cls.filePath,
+      offset: method.bodyOffset + entry.at,
+      global: false,
+    })
+    const typeOf = (value: Arg) => this.typeAt(code, value, cls, method)
+    const keyAt = (key: Arg) => stringAt(code, key)
     for (const p of method.params) {
       const ann = p.annotations.find((a) => a.name === "ModelAttribute")
       if (ann)
@@ -558,74 +623,48 @@ export class JavaModel {
     }
     for (const m of masked.matchAll(/\b(model|mav|modelAndView)\s*\[\s*"(_*)"\s*\]\s*=\s*/g)) {
       const q = m.index + m[0].indexOf('"') + 1
-      const name = body.slice(q, q + m[2].length)
-      const end = statementEnd(masked, m.index + m[0].length)
-      const type =
-        this.inferType(body.slice(m.index + m[0].length, end), cls, method) ?? parseType("Object")
-      out.push({
-        name,
-        type,
-        className: cls.name,
-        methodName: method.name,
-        filePath: cls.filePath,
-        offset: method.bodyOffset + q,
-        global: false,
-      })
+      const from = m.index + m[0].length
+      out.push(
+        attribute({
+          name: method.body.slice(q, q + m[2].length),
+          type: typeOf({ start: from, end: statementEnd(masked, from) }),
+          at: q,
+        }),
+      )
     }
     for (const m of masked.matchAll(/ModelAndView\s*\(/g)) {
       const argsStart = m.index + m[0].length
       const argsEnd = closingParen(masked, argsStart - 1)
       if (argsEnd === -1) continue
-      const args = splitTopLevelWithOffsets(body.slice(argsStart, argsEnd))
+      const args = splitArgs(masked, argsStart, argsEnd)
       // ModelAndView(view, "name", object): one attribute.
-      const single = args.length === 3 ? /^"([^"]*)"$/.exec(args[1].text) : null
-      if (single) {
-        out.push({
-          name: single[1],
-          type: this.inferType(args[2].text, cls, method) ?? parseType("Object"),
-          className: cls.name,
-          methodName: method.name,
-          filePath: cls.filePath,
-          offset: method.bodyOffset + argsStart + args[1].offset + 1,
-          global: false,
-        })
+      const single = args.length === 3 ? keyAt(args[1]) : undefined
+      if (single !== undefined) {
+        out.push(attribute({ name: single, type: typeOf(args[2]), at: args[1].start + 1 }))
         continue
       }
       if (!args[1]) continue
-      for (const { at, ...entry } of this.mapEntries(
-        args[1].text,
-        method,
-        argsStart + args[1].offset,
-      )) {
-        out.push({
-          ...entry,
-          className: cls.name,
-          methodName: method.name,
-          filePath: cls.filePath,
-          offset: method.bodyOffset + at,
-          global: false,
-        })
-      }
+      for (const entry of this.mapEntries(method, args[1].start, args[1].end))
+        out.push(attribute(entry))
     }
-    const re = /\.(addAttribute|put|addObject|addAttributeIfAbsent)\s*\(/g
+    const re =
+      /\.(addAttribute|put|addObject|addAttributeIfAbsent|addAllAttributes|mergeAttributes|addAllObjects)\s*\(/g
     for (const m of masked.matchAll(re)) {
       const argsStart = m.index + m[0].length
       const argsEnd = closingParen(masked, argsStart - 1)
       if (argsEnd === -1) continue
-      const args = splitTopLevelWithOffsets(body.slice(argsStart, argsEnd))
+      const args = splitArgs(masked, argsStart, argsEnd)
+      if (/^(addAll|merge)/.test(m[1])) {
+        // A map's keys; a collection would get generated names, which are not guessed.
+        if (args.length === 1)
+          for (const entry of this.mapEntries(method, args[0].start, args[0].end))
+            out.push(attribute(entry))
+        continue
+      }
       if (args.length < 2) continue
-      const nameLit = /^"([^"]*)"$/.exec(args[0].text)
-      if (!nameLit) continue
-      const type = this.inferType(args[1].text, cls, method) ?? parseType("Object")
-      out.push({
-        name: nameLit[1],
-        type,
-        className: cls.name,
-        methodName: method.name,
-        filePath: cls.filePath,
-        offset: method.bodyOffset + argsStart + args[0].offset + 1,
-        global: false,
-      })
+      const name = keyAt(args[0])
+      if (name === undefined) continue
+      out.push(attribute({ name, type: typeOf(args[1]), at: args[0].start + 1 }))
     }
     return out
   }
@@ -651,7 +690,6 @@ export class JavaModel {
       const container = ktFactory[1].toLowerCase().includes("set") ? "Set" : "List"
       return parseType(`${container}<${element?.raw ?? "Object"}>`)
     }
-    if (/^(mapOf|mutableMapOf|hashMapOf)\s*\(/.test(e)) return parseType("Map<Object, Object>")
     const factory = /^(List|Arrays|Set|Stream)\.(of|asList)\s*\(([\s\S]*)\)$/.exec(e)
     if (factory) {
       const first = splitTopLevel(factory[3])[0]
@@ -659,7 +697,8 @@ export class JavaModel {
       const container = factory[1] === "Set" ? "Set" : "List"
       return parseType(`${container}<${element?.raw ?? "Object"}>`)
     }
-    if (/^Map\.of\s*\(/.test(e)) return parseType("Map<Object, Object>")
+    MAP_FACTORY.lastIndex = 0
+    if (MAP_FACTORY.test(e)) return parseType("Map<Object, Object>")
     // trailing method call chain: base.method(...)
     const call = splitCall(e)
     if (call) {
@@ -856,6 +895,131 @@ export class JavaModel {
       })
     }
   }
+}
+
+/** A method body as the attribute search reads it. */
+interface Body {
+  /** Comments and string contents masked. */
+  masked: string
+  /** The body with its comments blanked and its strings kept. */
+  code: string
+  /** Where each name starts, once looked for. */
+  names?: Map<string, number[]>
+  /** Entries of the local maps looked up so far, by depth and name. */
+  maps: Map<string, MapEntry[]>
+}
+
+/** An entry of a map literal, with where its key starts in the method body, inside the quotes. */
+interface MapEntry {
+  name: string
+  type: JavaType
+  at: number
+}
+
+/** A piece of a method body, from `start` up to `end`. */
+interface Arg {
+  start: number
+  end: number
+}
+
+/** Type arguments, nested up to three levels: `<String, List<Item>>`. */
+const TYPE_ARGS = String.raw`<(?:[^<>()]|<(?:[^<>()]|<[^<>()]*>)*>)*>`
+/**
+ * The start of a call that builds a map from its arguments, up to its `(`: `Map.of(`,
+ * `Map.<String, Object>of(`, `Map.ofEntries(`, Guava's `ImmutableMap.of(`,
+ * `Collections.singletonMap(`, Kotlin's `mapOf<String, Any>(` and the like, and Javalin's
+ * `model(`. The first group is `ofEntries` for a map built from entries.
+ */
+const MAP_FACTORY = new RegExp(
+  String.raw`(?:(?:java\.util\.)?(?:Map|ImmutableMap)\s*\.\s*(?:${TYPE_ARGS}\s*)?(of|ofEntries)|(?:Collections\s*\.\s*(?:${TYPE_ARGS}\s*)?)?singletonMap|(?:mapOf|mutableMapOf|hashMapOf|linkedMapOf|sortedMapOf)\s*(?:${TYPE_ARGS}\s*)?|model)\s*\(`,
+  "y",
+)
+/** `Map.entry(` or a statically imported `entry(`. */
+const MAP_ENTRY = /(?:(?:java\.util\.)?Map\s*\.\s*)?entry\s*\(/y
+/** After a local map's name: its initializer, as in `m = …` or `m: Map<String, Any> = …`. */
+const MAP_INIT = /\s*(?::[^=\n]+)?=\s*/y
+/** After a local map's name: `["key"] = `, on masked text. */
+const MAP_INDEX = /\s*\[\s*"(_*)"\s*\]\s*=\s*/y
+/** After a local map's name: `.put(`. */
+const MAP_PUT = /\.put\s*\(/y
+
+const NAME = /[\p{L}_$][\p{L}\p{N}\p{M}_$]*/gu
+const NAME_PART = /[\p{L}\p{N}\p{M}_$]/u
+
+/** Where each name in the body starts, found in one pass. */
+function namesOf(body: Body): Map<string, number[]> {
+  if (body.names) return body.names
+  const names = new Map<string, number[]>()
+  for (const m of body.masked.matchAll(NAME)) {
+    // A name right after a digit, like the `L` of `1L`, is part of a number.
+    if (m.index > 0 && NAME_PART.test(body.masked[m.index - 1])) continue
+    const list = names.get(m[0])
+    if (list) list.push(m.index)
+    else names.set(m[0], [m.index])
+  }
+  body.names = names
+  return names
+}
+
+/** The contents of the string literal that makes up `arg`, if it is one. */
+const stringAt = (code: string, arg: Arg): string | undefined =>
+  /^"([^"]*)"$/.exec(code.slice(arg.start, arg.end))?.[1]
+
+/** The piece without the whitespace and comments around it, on masked text. */
+function trimArg(masked: string, arg: Arg): Arg {
+  let { start, end } = arg
+  while (start < end && /\s/.test(masked[start])) start++
+  while (end > start && /\s/.test(masked[end - 1])) end--
+  return { start, end }
+}
+
+/**
+ * The arguments between `from` and `to` in a masked body, split at the commas outside brackets
+ * and trimmed of whitespace and comments. Commas in strings and comments are masked away; those
+ * in type arguments such as `new HashMap<String, Object>()` don't split, while a `<` or `>`
+ * used as an operator, as in `a < b` or `x -> x`, doesn't count as a bracket.
+ */
+function splitArgs(masked: string, from: number, to: number): Arg[] {
+  const out: Arg[] = []
+  let depth = 0
+  let start = from
+  for (let i = from; i < to; i++) {
+    const ch = masked[i]
+    if (ch === "(" || ch === "[" || ch === "{") depth++
+    else if (ch === ")" || ch === "]" || ch === "}") depth--
+    else if (ch === "<") i = typeArgumentsEnd(masked, i, to)
+    else if (ch === "," && depth === 0) {
+      const arg = trimArg(masked, { start, end: i })
+      if (arg.start < arg.end) out.push(arg)
+      start = i + 1
+    }
+  }
+  const last = trimArg(masked, { start, end: to })
+  if (last.start < last.end) out.push(last)
+  return out
+}
+
+/** No type argument list in a call is this long; the cap keeps a run of `a<b` linear. */
+const MAX_TYPE_ARGS = 256
+const TYPE_ARGS_CHAR = /[\p{L}\p{N}\p{M}_$.,?*\s\[\]]/u
+
+/**
+ * The `>` closing type arguments opened by the `<` at `open`, or `open` itself when that `<` is
+ * an operator: type arguments follow a name or `.` and hold only names, `,`, `?`, `*`, `[]` and
+ * more of them.
+ */
+function typeArgumentsEnd(masked: string, open: number, to: number): number {
+  if (open === 0 || !/[\p{L}\p{N}\p{M}_$.]/u.test(masked[open - 1])) return open
+  let depth = 0
+  const end = Math.min(to, open + MAX_TYPE_ARGS)
+  for (let i = open; i < end; i++) {
+    const ch = masked[i]
+    if (ch === "<") depth++
+    else if (ch === ">") {
+      if (--depth === 0) return i
+    } else if (!TYPE_ARGS_CHAR.test(ch)) return open
+  }
+  return open
 }
 
 function argumentNamesOf(cls: JavaClass): string[] {
